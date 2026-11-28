@@ -39,14 +39,14 @@ export type OrcaMode =
    * `moved`: "ok" slices, "offBed" refuses again, "partlyOff" writes -52,
    * "sleep" waits for a kill. On the refusal, tamper changes the input as
    * code inside Orca could, which may write its own folder: a link in its
-   * place, a second hard link to it, a folder, or a sparse file near the
-   * move worker's size limit.
+   * place, a second hard link to it, a folder, a sparse file near the
+   * move worker's size limit, or a file where the moved copy's out-moved folder goes.
    */
   | {
       kind: "offBedUnlessMoved";
       moved: "ok" | "offBed" | "partlyOff" | "sleep";
       delaySeconds?: number;
-      tamper?: "symlink" | "hardlink" | "folder" | "huge";
+      tamper?: "symlink" | "hardlink" | "folder" | "huge" | "outMoved";
     };
 
 /**
@@ -120,6 +120,7 @@ wait
         symlink: `rm -f "$last"; ln -s /etc/hostname "$last"`,
         hardlink: `ln "$last" "$last.link"`,
         folder: `rm -f "$last"; mkdir "$last"`,
+        outMoved: `: > "$(dirname "$last")/out-moved"`,
         huge: `dd if=/dev/zero of="$last" bs=1 count=1 seek=1048575999 2>/dev/null`,
       };
       const tamper = mode.tamper ? tampers[mode.tamper] : "";

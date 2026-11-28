@@ -244,7 +244,7 @@ async function decideAndCopy(
 export interface MoveWorkerOptions extends SandboxConfig {
   /** The worker module, run with this Node (normally dist/src/move.js). */
   worker: string;
-  /** The one file the worker reads: the job's input.3mf. */
+  /** The one file the worker reads: the job's move-input.3mf, kept outside Orca's folder. */
   input: string;
   plate: number;
   bed: LoadedBed;

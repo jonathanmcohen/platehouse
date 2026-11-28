@@ -773,6 +773,8 @@ describe("moving a plate onto the bed", () => {
     expect(runs).toHaveLength(2);
     const second = (runs[1] ?? "").split(" ");
     const box = dirname(second.at(-1) ?? "");
+    expect(basename(box)).toBe("orca");
+    expect(dirname(second[second.indexOf("--outputdir") + 1] ?? "")).toBe(box);
     expect(second.at(-1)).toBe(join(box, "input-moved.3mf"));
     expect(second[second.indexOf("--outputdir") + 1]).toBe(join(box, "out-moved"));
     const worker = JSON.parse(readFileSync(s.workerLog, "utf8").trim());
@@ -1015,6 +1017,21 @@ describe("moving a plate onto the bed", () => {
       );
       expect(runsOf(s)).toHaveLength(1);
       absent(s.workerLog);
+    });
+
+    test("an out-moved that Orca left behind is not moved, and answers bed_too_small, not a 500", async () => {
+      const s = withWorker(
+        { kind: "moved" },
+        { kind: "offBedUnlessMoved", moved: "ok", tamper: "outMoved" },
+      );
+      const base = await start(s.config);
+      const res = await postSlice(base, sliceable(), P1S, 1, true);
+      expect(res.status).toBe(200);
+      const body = failure(slicerContract.sliceResult.parse(await res.json()));
+      expect(body.detail).toBe(
+        `${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`,
+      );
+      expect(runsOf(s)).toHaveLength(1);
     });
 
     test("an input too large for the worker's limit is not moved, and the throw is logged", async () => {

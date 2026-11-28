@@ -1094,6 +1094,8 @@ export function createSlicer(config: SlicerConfig): Slicer {
             let worker: Awaited<ReturnType<typeof runMoveWorker>>;
             try {
               mkdirSync(moveDir);
+              const leftNow = deadline - Date.now();
+              if (leftNow <= 0) return timeout();
               worker = await runMoveWorker(
                 {
                   ...config,
@@ -1101,7 +1103,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
                   input: moveInput,
                   plate,
                   bed,
-                  timeoutMs: left,
+                  timeoutMs: leftNow,
                   fileSizeBytes: size + MOVE_FILE_MARGIN_BYTES,
                 },
                 moveDir,
@@ -1132,7 +1134,12 @@ export function createSlicer(config: SlicerConfig): Slicer {
             const left2 = deadline - Date.now();
             if (left2 <= 0) return timeout();
             const outMoved = join(box, "out-moved");
-            mkdirSync(outMoved);
+            // Orca's sandbox may have put something there during the first run.
+            try {
+              mkdirSync(outMoved);
+            } catch (err) {
+              return notMoved("failed", err instanceof Error ? err.message : String(err));
+            }
             const second = await runOrca({
               input: movedInput,
               outDir: outMoved,
