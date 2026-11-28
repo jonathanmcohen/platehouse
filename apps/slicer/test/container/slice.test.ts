@@ -53,9 +53,9 @@ describe("slicing in the image", () => {
   // (220, 220): inside the P1S's 256 mm bed, but off the A1 mini's 180 mm bed.
   // OrcaSlicer answers -50 for it, and the plate has an object, so the slicer
   // says the plate is too big for the bed. (Orca's --arrange 1 does not help:
-  // it arranges on the bed saved in the 3MF, not the loaded printer's.
-  // Re-centring a plate onto the user's bed is planned for 0.2.0.) The P1S is
-  // the control: the cube fits as designed, so it is sliced.
+  // it arranges on the bed saved in the 3MF, not the loaded printer's. A
+  // request with move=1 re-centres the plate: test/container/move.test.ts.)
+  // The P1S is the control: the cube fits as designed, so it is sliced.
   test("a plate laid out off a smaller printer's bed says it is too big", async () => {
     const overhang = buildSliceable({
       plates: 1,
