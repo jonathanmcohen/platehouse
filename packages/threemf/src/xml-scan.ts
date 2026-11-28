@@ -47,13 +47,16 @@ export interface Tag {
  * very long tags split over many chunks costs what it really costs.
  *
  * Give it bytes with write, which decodes them as UTF-8, or text already
- * decoded with writeText; a caller uses one or the other.
+ * decoded with writeText; a caller uses one or the other, and mixing them
+ * throws (the offsets would count two different texts).
  */
 export class TagScanner {
   private readonly decoder = new StringDecoder("utf8");
   private pending = "";
   /** The offset of pending's first character in everything written. */
   private consumed = 0;
+  /** Which of write and writeText this scan takes, once one has been called. */
+  private input: "bytes" | "text" | null = null;
   private readonly onTag: (tag: Tag) => void;
   private readonly onScan: ((chars: number) => void) | undefined;
 
@@ -63,12 +66,21 @@ export class TagScanner {
   }
 
   write(chunk: Buffer): void {
+    this.takes("bytes");
     this.scan(this.decoder.write(chunk));
   }
 
   /** Scans text that is already decoded. */
   writeText(text: string): void {
+    this.takes("text");
     this.scan(text);
+  }
+
+  private takes(input: "bytes" | "text"): void {
+    if (this.input === null) this.input = input;
+    else if (this.input !== input) {
+      throw new Error("a TagScanner takes write or writeText, not both");
+    }
   }
 
   /**

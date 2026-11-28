@@ -227,12 +227,19 @@ export interface PlateFootprint {
 /**
  * The footprint of plate `plate`: the box its objects cover and the build
  * items that place them. It reads the plate as readPlateMesh does, under the
- * same limits, and throws the same errors, but strictly: a plate model
- * instance whose build item's transform does not parse is damaged, and a
- * build item of the plate that places no readable mesh is no_mesh (with no
- * plate blocks, every build item is plate 1's). Either would leave an object
- * that was not read where it was, outside the box. The mesh arrays are freed
- * before it returns; only the box is kept.
+ * same limits, and throws the same errors, but where readPlateMesh leaves
+ * out what it cannot read and shows the rest, this refuses the plate (with
+ * no plate blocks, every build item is plate 1's):
+ * - damaged: a build item whose objectid cannot be read; a plate model
+ *   instance whose object_id or instance_id cannot be read (a missing
+ *   instance_id included); a plate build item whose transform does not
+ *   parse; a printed part whose transform does not parse, or whose transform
+ *   times its item's is not finite;
+ * - no_mesh: a plate model instance no build item places; a printed part
+ *   with no mesh that can be read, or nested deeper than the limit.
+ * Each would leave an object that was not read where it was, outside the
+ * box. A part that is not printed (a modifier, say) is left out, as in the
+ * view. The mesh arrays are freed before it returns; only the box is kept.
  */
 export async function readPlateFootprint(
   path: string,
@@ -543,9 +550,17 @@ interface ObjectSettings {
   parts: Map<number, PartSettings>;
 }
 
+interface PlateInstance {
+  objectId: number;
+  /** The instance_id; null when it is missing or not a whole number. */
+  instance: number | null;
+}
+
 interface Settings {
   /** Each plate's objects; null when the file lists no plate. */
-  plates: Map<number, Array<{ objectId: number; instance: number }>> | null;
+  plates: Map<number, PlateInstance[]> | null;
+  /** The plates with a model instance whose object_id is not a whole number (and so left out). */
+  unreadableInstances: Set<number>;
   objects: Map<number, ObjectSettings>;
 }
 
@@ -592,7 +607,7 @@ function filament(v: unknown): number | null {
 }
 
 function readSettings(text: string | null): Settings {
-  const empty: Settings = { plates: null, objects: new Map() };
+  const empty: Settings = { plates: null, unreadableInstances: new Set(), objects: new Map() };
   if (text === null) return empty;
   if (/<!DOCTYPE/i.test(text) || /<!ENTITY/i.test(text)) throw new Damaged("XML with a DTD");
   let doc: unknown;
@@ -622,22 +637,26 @@ function readSettings(text: string | null): Settings {
   }
 
   const blocks = nodes(config.plate);
-  if (blocks.length === 0) return { plates: null, objects };
+  const unreadableInstances = new Set<number>();
+  if (blocks.length === 0) return { plates: null, unreadableInstances, objects };
   if (blocks.length > LIMITS.plates) throw new Damaged("too many plates");
-  const plates = new Map<number, Array<{ objectId: number; instance: number }>>();
+  const plates = new Map<number, PlateInstance[]>();
   for (const block of blocks) {
     const index = whole(metadata(block).get("plater_id"));
     if (index === null || index < 1 || plates.has(index)) continue;
-    const instances: Array<{ objectId: number; instance: number }> = [];
+    const instances: PlateInstance[] = [];
     for (const mi of nodes(block.model_instance)) {
       const meta = metadata(mi);
       const objectId = whole(meta.get("object_id"));
-      if (objectId === null) continue;
-      instances.push({ objectId, instance: whole(meta.get("instance_id")) ?? 0 });
+      if (objectId === null) {
+        unreadableInstances.add(index);
+        continue;
+      }
+      instances.push({ objectId, instance: whole(meta.get("instance_id")) });
     }
     plates.set(index, instances);
   }
-  return { plates, objects };
+  return { plates, unreadableInstances, objects };
 }
 
 interface ProjectSettings {
@@ -699,6 +718,8 @@ interface PartData {
   meshes: Map<number, Mesh | null>;
   /** The build items, in file order (the root part's). */
   items: Component[];
+  /** Every <item> start tag in its <build>, readable or not: more than items.length when one was not. */
+  itemTags: number;
   /** How many times the part has been read; at most 2. */
   reads: number;
 }
@@ -887,6 +908,7 @@ async function readPart(
     triangles: new Map(),
     meshes: new Map(),
     items: [],
+    itemTags: 0,
     reads: 0,
   };
   data.reads++;
@@ -1002,6 +1024,7 @@ async function readPart(
     // (A cast: the scanner's callback assigns builder, which narrowing cannot see.)
     (builder as MeshBuilder | null)?.drop();
   }
+  if (first) data.itemTags = itemTags;
   return data;
 }
 
@@ -1045,9 +1068,9 @@ function plateCount(entries: ReadonlyMap<string, unknown>): number {
 }
 
 /**
- * Reads plate `plate`. When strict (the footprint), a plate build item whose
- * transform does not parse is damaged, and one that places no readable mesh
- * is no_mesh, where readPlateMesh leaves either out and shows the rest.
+ * Reads plate `plate`. When strict (the footprint), anything on the plate
+ * that cannot be read refuses it, as readPlateFootprint lists, where
+ * readPlateMesh leaves it out and shows the rest.
  */
 async function readFromArchive(
   reader: yauzl.RandomAccessReader,
@@ -1082,6 +1105,14 @@ async function readFromArchive(
     const tops = new Set((instances ?? []).map((i) => i.objectId));
     const root = await readPart(zip, entries.get(ROOT), undefined, tops, budget);
     parts.set(ROOT, root);
+    if (strict && root.items.length < root.itemTags) {
+      // Another reader may take an objectid such as "5abc" as 5, place that
+      // item, and count it among object 5's instances.
+      throw new PlateMeshError("damaged", "a build item names an object that cannot be read");
+    }
+    if (strict && settings.unreadableInstances.has(plate)) {
+      throw new PlateMeshError("damaged", `plate ${plate} names an object that cannot be read`);
+    }
 
     // The plate's requests: its model instances matched to build items, or
     // every build item when the file lists no plates and plate 1 is asked for.
@@ -1095,6 +1126,16 @@ async function readFromArchive(
       }
       requests.push(r);
       plateItems.add(r.item);
+    };
+    /**
+     * The plate's build items that left out a part they print, strict only:
+     * damaged for a transform that cannot be used, no_mesh for a part with
+     * no mesh that can be read. A part left out on purpose (not printed) is
+     * not a drop.
+     */
+    const dropped = new Map<number, PlateMeshProblem>();
+    const drop = (item: number, problem: PlateMeshProblem): void => {
+      if (strict && dropped.get(item) !== "damaged") dropped.set(item, problem);
     };
     const unparsed = (item: Component): never => {
       throw new PlateMeshError(
@@ -1127,8 +1168,22 @@ async function readFromArchive(
         else list.push(item);
       }
       for (const { objectId, instance } of instances) {
-        const item = itemsOf.get(objectId)?.[instance];
-        if (item === undefined) continue;
+        if (instance === null && strict) {
+          throw new PlateMeshError(
+            "damaged",
+            `plate ${plate} names an instance of object ${objectId} that cannot be read`,
+          );
+        }
+        const item = itemsOf.get(objectId)?.[instance ?? 0];
+        if (item === undefined) {
+          if (strict) {
+            throw new PlateMeshError(
+              "no_mesh",
+              `plate ${plate} names object ${objectId} instance ${instance}, which no build item places`,
+            );
+          }
+          continue;
+        }
         if (item.transform === null) {
           if (strict) unparsed(item);
           continue;
@@ -1159,21 +1214,27 @@ async function readFromArchive(
      * the same object (review finding #392: a plate can name one object
      * thousands of times).
      */
-    const followed = new Map<string, Component[]>();
+    const followed = new Map<string, { kept: Component[]; unparsed: boolean }>();
     const childrenOf = (r: Request, comps: Component[]): Component[] => {
       const key = `${r.path}\u0000${r.objectId}\u0000${r.top}\u0000${r.part ?? ""}`;
-      let kept = followed.get(key);
-      if (kept === undefined) {
-        kept = [];
+      let entry = followed.get(key);
+      if (entry === undefined) {
+        const kept: Component[] = [];
+        let unparsed = false;
         for (const c of comps) {
           budget.walk();
-          if (c.transform === null) continue;
           if (!printed(settings, r.top, r.part ?? c.objectId)) continue;
+          if (c.transform === null) {
+            unparsed = true;
+            continue;
+          }
           kept.push(c);
         }
-        followed.set(key, kept);
+        entry = { kept, unparsed };
+        followed.set(key, entry);
       }
-      return kept;
+      if (entry.unparsed) drop(r.item, "damaged");
+      return entry.kept;
     };
     for (let depth = 0; requests.length > 0 && depth <= budget.limits.depth; depth++) {
       const firstReads = new Map<string, Set<number>>();
@@ -1201,7 +1262,10 @@ async function readFromArchive(
             // 1e200 times 1e200 is Infinity (review finding #393). Such a
             // copy cannot be drawn, so it is skipped like an unreadable one.
             const transform = compose(c.transform as Transform, r.transform);
-            if (!finiteTransform(transform)) continue;
+            if (!finiteTransform(transform)) {
+              drop(r.item, "damaged");
+              continue;
+            }
             if (next.length + placed.length >= budget.limits.instances) {
               throw new PlateMeshError("too_large", "placed meshes over the limit");
             }
@@ -1217,7 +1281,10 @@ async function readFromArchive(
           continue;
         }
         const triangles = data.triangles.get(r.objectId);
-        if (triangles === undefined) continue;
+        if (triangles === undefined) {
+          drop(r.item, "no_mesh");
+          continue;
+        }
         budget.place(triangles);
         if (next.length + placed.length >= budget.limits.instances) {
           throw new PlateMeshError("too_large", "placed meshes over the limit");
@@ -1240,6 +1307,8 @@ async function readFromArchive(
       }
       requests = next;
     }
+    // Requests still pending nest deeper than the limit and are never read.
+    if (strict) for (const r of requests) drop(r.item, "no_mesh");
 
     // The meshes placed but not read yet: one more read of each such part,
     // taking only those.
@@ -1249,18 +1318,32 @@ async function readFromArchive(
       if (missing.size > 0) await readPart(zip, entries.get(path), data, missing, budget);
     }
 
-    const mesh = assemble(plate, placed, parts, budget);
     if (strict) {
-      const placing = new Set(mesh.instances.map((i) => i.item));
-      for (const item of plateItems) {
-        if (!placing.has(item)) {
+      // Checked before assemble, so a transform that cannot be used is
+      // damaged even when it leaves the plate with nothing to place.
+      const placing = new Set<number>();
+      for (const p of placed) {
+        if ((parts.get(p.path)?.meshes.get(p.objectId) ?? null) === null) drop(p.item, "no_mesh");
+        else placing.add(p.item);
+      }
+      for (const item of plateItems) if (!placing.has(item)) drop(item, "no_mesh");
+      for (const [item, problem] of dropped) {
+        if (problem === "damaged") {
           throw new PlateMeshError(
-            "no_mesh",
-            `build item ${item} on plate ${plate} places no mesh that can be read`,
+            "damaged",
+            `build item ${item} on plate ${plate} has a part whose transform cannot be used`,
           );
         }
       }
+      const [missing] = dropped.keys();
+      if (missing !== undefined) {
+        throw new PlateMeshError(
+          "no_mesh",
+          `build item ${missing} on plate ${plate} has a part with no mesh that can be read`,
+        );
+      }
     }
+    const mesh = assemble(plate, placed, parts, budget);
     return { mesh, plates: settings.plates?.size ?? 1, printableArea };
   } finally {
     zip.close();

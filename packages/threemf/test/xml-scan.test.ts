@@ -148,6 +148,15 @@ describe("TagScanner", () => {
     expect(seen).toEqual([12, 25, 0]);
   });
 
+  it("refuses to mix bytes and decoded text in one scan", () => {
+    const bytesFirst = new TagScanner(() => undefined);
+    bytesFirst.write(Buffer.from("<a/>", "utf8"));
+    expect(() => bytesFirst.writeText("<b/>")).toThrow(/write or writeText/);
+    const textFirst = new TagScanner(() => undefined);
+    textFirst.writeText("<a/>");
+    expect(() => textFirst.write(Buffer.from("<b/>", "utf8"))).toThrow(/write or writeText/);
+  });
+
   it("refuses a DOCTYPE as damage, wherever the chunk cuts it", () => {
     for (const n of [1, 4, 100]) {
       expect(() => scan('<?xml version="1.0"?><!DOCTYPE m [<!ENTITY a "b">]><m/>', n)).toThrow(

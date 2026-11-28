@@ -29,6 +29,7 @@ import {
   moved,
   projectJson,
   type SettingsObject,
+  type SettingsPart,
   type SettingsPlate,
   settingsXml,
 } from "./support/plate-models.js";
@@ -1205,5 +1206,223 @@ describe("readPlateMesh build item numbers", () => {
     });
     const mesh = await readPlateMesh(path, 1);
     expect(mesh.instances.map((i) => i.item)).toEqual([1, 1]);
+  });
+});
+
+describe("readPlateFootprint refuses a plate it cannot read whole", () => {
+  const OBJ = "/3D/Objects/object_1.model";
+
+  async function footprintProblem(path: string): Promise<PlateMeshProblem> {
+    try {
+      await readPlateFootprint(path, 1);
+    } catch (err) {
+      if (err instanceof PlateMeshError) return err.problem;
+      throw err;
+    }
+    throw new Error("expected a PlateMeshError, got a footprint");
+  }
+
+  /** Plate 1 holds objects 1 (a box) and 2, placed by the given build items and instances. */
+  function twoObjects(opts: {
+    build: string[];
+    settings?: string;
+    instances?: Array<[number, number | undefined]>;
+  }): string {
+    return file([
+      {
+        name: ROOT,
+        data: modelXml([meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))], opts.build),
+      },
+      {
+        name: SETTINGS,
+        data:
+          opts.settings ??
+          settingsXml(
+            [{ id: 1 }, { id: 2 }],
+            [
+              {
+                index: 1,
+                instances: opts.instances ?? [
+                  [1, 0],
+                  [2, 0],
+                ],
+              },
+            ],
+          ),
+      },
+    ]);
+  }
+
+  /** Plate 1 holds object 10, made of the given components of the meshes in OBJ's part. */
+  function oneObject(
+    components: Array<{ objectId: number; transform?: string }>,
+    meshes: string[],
+    opts: { item?: string; parts?: SettingsPart[] } = {},
+  ): string {
+    return split({
+      root: [
+        componentObject(
+          10,
+          components.map((c) => ({ ...c, path: OBJ })),
+        ),
+      ],
+      build: [buildItem(10, opts.item ?? moved(100, 100))],
+      parts: { "3D/Objects/object_1.model": modelXml(meshes, null) },
+      objects: [opts.parts === undefined ? { id: 10 } : { id: 10, parts: opts.parts }],
+      plates: [{ index: 1, instances: [[10, 0]] }],
+    });
+  }
+
+  const BROKEN_MESH = meshXml(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+    ],
+    [[0, 1, 7]],
+  );
+
+  it("says no_mesh for a model instance no build item places", async () => {
+    const path = twoObjects({
+      build: [buildItem(1), buildItem(2, moved(50, 0))],
+      instances: [
+        [1, 0],
+        [2, 1],
+      ],
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("no_mesh");
+  });
+
+  it("says damaged for a model instance whose instance_id is not a number, which the view reads as 0", async () => {
+    const instance = (objectId: number, instanceId: string) =>
+      `<model_instance><metadata key="object_id" value="${objectId}"/><metadata key="instance_id" value="${instanceId}"/></model_instance>`;
+    const path = twoObjects({
+      build: [buildItem(1), buildItem(2, moved(50, 0))],
+      settings: `<?xml version="1.0" encoding="UTF-8"?><config><object id="1"/><object id="2"/><plate><metadata key="plater_id" value="1"/>${instance(1, "0")}${instance(2, "x")}</plate></config>`,
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(2);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged for a model instance with no instance_id, which the view reads as 0", async () => {
+    const path = twoObjects({
+      build: [buildItem(1), buildItem(2, moved(50, 0))],
+      instances: [
+        [1, 0],
+        [2, undefined],
+      ],
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(2);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged for a model instance whose object_id is not a number, which the view leaves out", async () => {
+    const instance = (objectId: string) =>
+      `<model_instance><metadata key="object_id" value="${objectId}"/><metadata key="instance_id" value="0"/></model_instance>`;
+    const path = twoObjects({
+      build: [buildItem(1), buildItem(2, moved(50, 0))],
+      settings: `<?xml version="1.0" encoding="UTF-8"?><config><object id="1"/><object id="2"/><plate><metadata key="plater_id" value="1"/>${instance("1")}${instance("2abc")}</plate></config>`,
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged for a build item whose objectid is not a number, which could shift which item each instance names", async () => {
+    // The view skips the unreadable item, so object 2's instance 0 is the
+    // last item; a reader that took "2abc" as 2 would make it the second.
+    const path = twoObjects({
+      build: [buildItem(1), '<item objectid="2abc" printable="1"/>', buildItem(2, moved(50, 0))],
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(2);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged for a build item whose objectid is not a number in a file with no plates", async () => {
+    const path = twoObjects({
+      build: [buildItem(1), '<item objectid="+2" printable="1"/>'],
+      settings: settingsXml([{ id: 1 }, { id: 2 }], []),
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged when a printed component's transform does not parse", async () => {
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2, transform: "1 0 0" }],
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged, not no_mesh, when the item's only component has a transform that does not parse", async () => {
+    const path = oneObject([{ objectId: 1, transform: "1 0 0" }], [meshObject(1, boxMesh(10))]);
+    expect(await problemOf(path, 1)).toBe("no_mesh");
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("leaves out a modifier whose transform does not parse, as the view does", async () => {
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2, transform: "1 0 0" }],
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+      { parts: [{ id: 1 }, { id: 2, subtype: "modifier_part" }] },
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect((await readPlateFootprint(path, 1)).box).toEqual({
+      minX: 100,
+      minY: 100,
+      maxX: 110,
+      maxY: 110,
+    });
+  });
+
+  it("says damaged when a component's transform times the item's is not finite", async () => {
+    // Each number is finite as a float32; 1e30 times 1e30 is not.
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2, transform: "1e30 0 0 0 1 0 0 0 1 0 0 0" }],
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+      { item: "1e30 0 0 0 1 0 0 0 1 0 0 0" },
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says no_mesh when a component names an object with neither mesh nor components", async () => {
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2 }],
+      [meshObject(1, boxMesh(10)), '<object id="2" type="model"/>'],
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("no_mesh");
+  });
+
+  it("says no_mesh when components nest deeper than the limit", async () => {
+    // Object 2 holds itself, so its request is still pending when the walk stops.
+    const path = file([
+      {
+        name: ROOT,
+        data: modelXml(
+          [
+            meshObject(3, boxMesh(10)),
+            componentObject(2, [{ objectId: 2 }]),
+            componentObject(1, [{ objectId: 3 }, { objectId: 2 }]),
+          ],
+          [buildItem(1, moved(100, 100))],
+        ),
+      },
+      { name: SETTINGS, data: settingsXml([{ id: 1 }], [{ index: 1, instances: [[1, 0]] }]) },
+    ]);
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("no_mesh");
+  });
+
+  it("says no_mesh when a component's mesh cannot be read", async () => {
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2 }],
+      [meshObject(1, boxMesh(10)), meshObject(2, BROKEN_MESH)],
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("no_mesh");
   });
 });
