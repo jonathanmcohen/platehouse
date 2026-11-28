@@ -85,10 +85,16 @@ good for comparing and planning, not exact.
 
 ## Plates laid out for a bigger printer
 
-When a plate's objects sit wholly off your printer's bed, Platehouse tries the plate again with
-them moved to the middle of your bed. It moves them sideways only, with no turning, scaling or
-rearranging. Only a copy is moved; your file is not changed. The estimate then shows **Layout**:
-"Moved to the middle of this printer's bed. Your file is unchanged."
+OrcaSlicer (2.5.3 and later, the version in the slicer image) recentres a plate whose objects
+together fit your bed by itself, keeping every object and the space between them. Nothing more is
+shown for it: the estimate is for the whole plate.
+
+When OrcaSlicer still refuses a plate whose objects fit your bed (seen with some multi-colour
+plates), Platehouse tries the plate again with them moved to the middle of your bed. It moves
+them sideways only, with no turning, scaling or rearranging. Only a copy is moved; your file is
+not changed. The estimate then shows **Layout**: "Moved to the middle of this printer's bed. Your
+file is unchanged." The **Layout** line shows only when Platehouse moved the plate, not when
+OrcaSlicer placed it.
 
 It is not moved, and still says "The plate is too big for this printer's bed.", when:
 

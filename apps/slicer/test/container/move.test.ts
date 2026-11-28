@@ -1,6 +1,12 @@
 // Moving a plate onto the loaded printer's bed (#489) on the real OrcaSlicer
 // in the built image, and the built move worker (dist/src/move.js) run
 // directly, without landrun: its argument parsing and its happy path.
+//
+// OrcaSlicer 2.5.3 places a one-filament plate that fits the bed by itself
+// (test/container/slice.test.ts), so the plates here are the one it still
+// refuses: two filaments, both cubes fully on the A1 mini's bed, (60, 60) and
+// (120, 60), in a project saved for the P1S. Orca answers -50 for it, with 2.5.0
+// and 2.5.3 alike, and only the move rescues it.
 import { slicerContract } from "@platehouse/slicer-contract";
 import { buildSliceable } from "@platehouse/threemf/test/sliceable";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -27,23 +33,31 @@ async function post(file: Uint8Array, printer: string, plate: number, move: bool
   return { raw, body: slicerContract.sliceResult.parse(raw) };
 }
 
+/** Two cubes of two filaments, both on the A1 mini's 180 mm bed (centres in mm). */
+const TWO_COLOUR_CUBES = [
+  { x: 60, y: 60 },
+  { x: 120, y: 60 },
+];
+
 describe("moving a plate on the real OrcaSlicer", () => {
-  test("the cube at (220, 220) slices on the A1 mini when moved", async () => {
-    const file = buildSliceable({
-      plates: 1,
-      filaments: 1,
-      cubeSize: 20,
-      at: { x: 220, y: 220 },
-    });
+  test("a two-colour plate that fits the A1 mini's bed is refused as it is and slices when moved", async () => {
+    const file = buildSliceable({ plates: 1, filaments: 2, cubes: TWO_COLOUR_CUBES });
+    const refused = await post(file, A1_MINI, 1, false);
+    expect(refused.body.status).toBe("failed");
+    if (refused.body.status !== "failed") return;
+    expect(refused.body.code).toBe(-50);
+    expect(refused.body.reason).toBe("bed_too_small");
+
     const small = await post(file, A1_MINI, 1, true);
     if (small.body.status !== "ok") throw new Error(`A1 mini failed: ${JSON.stringify(small.raw)}`);
     expect(small.body.moved).toBe(true);
     expect(small.body.timeSeconds).toBeGreaterThan(0);
-    expect(small.body.weightGrams).toBeGreaterThan(0);
 
     const control = await post(file, P1S, 1, true);
     if (control.body.status !== "ok") throw new Error(`P1S failed: ${JSON.stringify(control.raw)}`);
     expect("moved" in control.body).toBe(false);
+    expect(small.body.weightGrams).toBeGreaterThan(control.body.weightGrams * 0.75);
+    expect(small.body.weightGrams).toBeLessThan(control.body.weightGrams * 1.25);
   });
 
   test("the 300 mm slab is bed_too_small after one Orca run", async () => {
@@ -74,16 +88,15 @@ describe("moving a plate on the real OrcaSlicer", () => {
   });
 
   test("plate 2 of a two-plate project slices moved", async () => {
-    const file = buildSliceable({
-      plates: 2,
-      filaments: 1,
-      cubeSize: 20,
-      at: { x: 220, y: 220 },
-    });
+    const file = buildSliceable({ plates: 2, filaments: 2, cubes: TWO_COLOUR_CUBES });
     const { raw, body } = await post(file, A1_MINI, 2, true);
     if (body.status !== "ok") throw new Error(`plate 2 failed: ${JSON.stringify(raw)}`);
     expect(body.moved).toBe(true);
     expect(body.plate).toBe(2);
+    const control = await post(file, P1S, 2, true);
+    if (control.body.status !== "ok") throw new Error(`P1S failed: ${JSON.stringify(control.raw)}`);
+    expect(body.weightGrams).toBeGreaterThan(control.body.weightGrams * 0.75);
+    expect(body.weightGrams).toBeLessThan(control.body.weightGrams * 1.25);
   });
 
   test("a cube partly on the A1 mini's bed slices", async () => {

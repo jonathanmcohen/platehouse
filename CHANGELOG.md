@@ -19,6 +19,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - Empty trash answers at once and deletes the models in the background. The Trash page shows them as being deleted until they are gone. A model can no longer be restored once Empty trash is confirmed ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
 - When the slicer runs out of memory, the kernel now stops the render, slice or conversion, not the slicer itself ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - When the slicer's sandbox is off because of the kernel, Activity now says which cause it is: a kernel older than Linux 6.12, Landlock turned off in the kernel or blocked by the container runtime, or a 6.12 kernel without the 2025 Landlock fix. Pictures, renders and estimates turned off for this reason now say the kernel does not offer the sandbox they need, and point to Activity ([#498](https://github.com/jonathanmcohen/platehouse/issues/498)).
+- The slicer image moves to OrcaSlicer 2.5.3, which places a plate laid out for a bigger printer on your bed itself and no longer leaves out objects that sat off the bed ([#520](https://github.com/jonathanmcohen/platehouse/issues/520)).
 
 ### Fixed
 
