@@ -103,8 +103,9 @@ RUN source /usr/local/lib/fetch.sh \
  && need -f /opt/orca/resources/profiles/OrcaFilamentLibrary.opc
 
 # Orca's BBL and OrcaFilamentLibrary profile JSON from OrcaSlicer's own
-# source at the commit tag v2.5.3 points to (the maintainer's call, 2026-11-08: a
-# tag, resolved with git ls-remote; 40c0512 for v2.5.3). Fetched by that
+# source at the commit tag v2.5.3 points to, 40c0512 (the maintainer's call,
+# 2026-11-08: take the JSON from source at the release's tag, resolved with
+# git ls-remote). Fetched by that
 # commit, shallow, blobless and sparse; git checks every object against its
 # hash and HEAD is checked against the pin. A new Orca release means a new
 # commit pin, resolved the same way (the daily update workflow, slicer-image.yml).

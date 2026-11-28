@@ -7,8 +7,9 @@
 //        [--load-filaments <the printer's default per slot, "" keeps the file's own>]
 //        <job>/input.3mf
 //
-// A plate whose objects sit off the printer's bed (a project saved for a
-// bigger one) makes Orca answer -50. By code -50 is still slicer_error here
+// Orca answers -50 when a plate's objects together are wider or deeper than
+// the printer's bed, or (seen with some multi-colour plates) when it refuses
+// a plate that fits; the move covers the second. By code -50 is still slicer_error here
 // (sliceOutcome), but slice() answers bed_too_small when the run was a clean
 // refusal and the plate has objects (isCleanOffBed, bedTooSmall).
 //
@@ -67,8 +68,9 @@ export function orcaArgs(job: OrcaJob): string[] {
 }
 
 /**
- * Orca's refusal for a plate with nothing on its bed, which is what a plate
- * whose objects sit off a smaller printer's bed gets.
+ * Orca's refusal for a plate with nothing on its bed: objects together wider
+ * or deeper than the bed, or (seen with some multi-colour plates) a plate that
+ * fits and is refused anyway.
  */
 export const OFF_BED_CODE = -50;
 

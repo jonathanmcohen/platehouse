@@ -3,7 +3,8 @@
 // pinned in apps/slicer/Dockerfile (ORCA_VERSION) can slice. It is the fixture for the slicer's container tests and the release
 // workflow's smoke slice; no designer file is involved.
 //
-// What Orca needs from it, read from its source at commit 40ecc66:
+// What Orca needs from it, read from its source at commit 40ecc66 (v2.5.0; the container tests
+// run it on the pinned version):
 // - 3D/3dmodel.model's Application metadata starting "BambuStudio-" marks a
 //   Bambu project (bbs_3mf.cpp _handle_end_metadata), so the plates in
 //   Metadata/model_settings.config are used and nothing is re-arranged;
