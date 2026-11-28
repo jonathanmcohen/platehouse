@@ -2240,15 +2240,46 @@ describe("plates refused as too big in 0.1.1", () => {
   test("waits while the sandbox is off", async () => {
     const refused = await refusedAsTooBig();
     stub.onSlice(() => ({ kind: "ok", moved: true }));
-    stub.setSandbox({ state: "off", reason: "check_failed", detail: "x", allowUnsandboxed: true });
+    try {
+      stub.setSandbox({
+        state: "off",
+        reason: "check_failed",
+        detail: "x",
+        allowUnsandboxed: true,
+      });
+      await estimates.pollOrca();
+      await drain();
+      expect(await platehouseRows(refused.id)).toEqual([
+        expect.objectContaining({ status: "failed" }),
+      ]);
+      expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(false);
+    } finally {
+      stub.setSandbox({ state: "on", reason: null, detail: null, allowUnsandboxed: false });
+    }
     await estimates.pollOrca();
     await drain();
-    expect(await platehouseRows(refused.id)).toEqual([
-      expect.objectContaining({ status: "failed" }),
-    ]);
-    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(false);
+    expect(await platehouseRows(refused.id)).toEqual([expect.objectContaining({ status: "ok" })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+  });
 
-    stub.setSandbox({ state: "on", reason: null, detail: null, allowUnsandboxed: false });
+  test("waits for a slicer that can move", async () => {
+    const refused = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    const calls = stub.calls.length;
+    try {
+      // An older slicer's health has no canMove: it would refuse the plate again.
+      stub.setCanMove(false);
+      await estimates.pollOrca();
+      await drain();
+      expect(stub.calls.length).toBe(calls);
+      expect(await platehouseRows(refused.id)).toEqual([
+        expect.objectContaining({ status: "failed" }),
+      ]);
+      expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(false);
+    } finally {
+      stub.setCanMove(true);
+    }
+
     await estimates.pollOrca();
     await drain();
     expect(await platehouseRows(refused.id)).toEqual([expect.objectContaining({ status: "ok" })]);

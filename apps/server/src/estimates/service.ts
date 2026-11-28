@@ -1391,7 +1391,9 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
    * bed (-50 bed_too_small). 0.1.1 refused them before plates could be moved
    * onto the bed, and they are stored for the same OrcaSlicer version, so
    * nothing else would slice them again. The poll calls it only when the
-   * sandbox is on. The settings flag is set after every one is queued, so a
+   * sandbox is on and the slicer's health says canMove: an older slicer
+   * ignores move=1 and would refuse them again, and the flag would then keep
+   * them from ever being tried. The settings flag is set after every one is queued, so a
    * throw leaves it unset and the next poll tries again. Like the sandbox
    * requeue it takes only plates retryEstimate can still queue, but with no
    * limit, because it runs once.
@@ -1488,7 +1490,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
     if (sandbox.state === "on" || (sandbox.state === "off" && sandbox.allowUnsandboxed)) {
       await requeueSandboxOffFailures(orca);
     }
-    if (sandbox.state === "on") await requeueBedTooSmallOnce(orca);
+    if (sandbox.state === "on" && health.canMove === true) await requeueBedTooSmallOnce(orca);
     await reestimateAll(changed ? "orca" : "poll");
     return { orca, changed };
   }

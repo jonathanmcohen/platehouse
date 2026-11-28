@@ -266,6 +266,8 @@ export interface SlicerStub {
   setOrca(version: string): void;
   /** The sandbox state /v1/health reports; "on" with no reason is the default. */
   setSandbox(sandbox: Health["sandbox"]): void;
+  /** Whether /v1/health says canMove: true (the default), or leaves the field out, as an older slicer does. */
+  setCanMove(canMove: boolean): void;
   /** Decides each slice request's outcome; the default is ok. */
   onSlice(decide: (call: StubCall, n: number) => StubOutcome): void;
   /** Holds every slice answer until release() is called (ok answers keep their outcome). */
@@ -349,6 +351,7 @@ export async function startSlicerStub(
     detail: null,
     allowUnsandboxed: false,
   };
+  let canMove = true;
   const printers = opts.printers ?? STUB_PRINTERS;
   const filaments = opts.filaments ?? STUB_FILAMENTS;
   const calls: StubCall[] = [];
@@ -555,6 +558,7 @@ export async function startSlicerStub(
               orca,
               openscad: "2026.11-RC0",
               busy: false,
+              ...(canMove ? { canMove } : {}),
               sandbox,
               timeouts: {
                 sliceSeconds: 180,
@@ -614,6 +618,9 @@ export async function startSlicerStub(
     },
     setSandbox(next) {
       sandbox = next;
+    },
+    setCanMove(next) {
+      canMove = next;
     },
     onSlice(fn) {
       decide = fn;

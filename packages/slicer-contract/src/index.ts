@@ -27,7 +27,10 @@
 // old_kernel (KERNEL_CAUSES), to the off state, and only to it. With
 // SLICER_ALLOW_UNSANDBOXED set, a slice or a STEP conversion runs without
 // the sandbox instead of answering 503; a render or an STL picture never
-// does. health.timeouts are the time caps, in whole seconds, so a caller can
+// does. health.canMove, when present, is true when the slicer understands
+// POST /v1/slice?move=1 (it can move a plate onto the bed); it says nothing
+// about the sandbox. An older slicer omits it, and a caller reads a missing
+// field as false. health.timeouts are the time caps, in whole seconds, so a caller can
 // size its own timers from them.
 //
 // POST /v1/stl/png (issue #316) renders a preview picture of an STL, binary
@@ -163,6 +166,8 @@ export const health = z.strictObject({
   orca: z.string().min(1),
   openscad: z.string().min(1),
   busy: z.boolean(),
+  /** True when the slicer understands move=1; an older slicer omits it (read it as false). */
+  canMove: z.boolean().optional(),
   sandbox: z.discriminatedUnion("state", [
     z.strictObject({
       state: z.literal("checking"),

@@ -60,12 +60,25 @@ describe("slicer client", () => {
       orca: "2.5.0",
       openscad: "2026.11-RC0",
       busy: false,
+      canMove: true,
       sandbox: { state: "on", reason: null, detail: null, allowUnsandboxed: false },
       timeouts: { sliceSeconds: 180, scadSeconds: 120, stepSeconds: 120, uploadSeconds: 600 },
     });
     const profiles = await client.profiles();
     expect(profiles.printers).toEqual(STUB_PRINTERS);
     expect(profiles.filaments).toEqual(STUB_FILAMENTS);
+  });
+
+  test("a health answer without canMove, as an older slicer sends it, parses with canMove unset", async () => {
+    stub.setCanMove(false);
+    try {
+      const client = createSlicerClient({ url: stub.url, plateSeconds: 5 });
+      const health = await client.health();
+      expect(health.canMove).toBeUndefined();
+      expect(health.canMove === true).toBe(false);
+    } finally {
+      stub.setCanMove(true);
+    }
   });
 
   test("health asks for the kernel cause and parses an answer that carries it", async () => {
