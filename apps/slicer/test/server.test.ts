@@ -18,6 +18,7 @@ import { basename, dirname, join } from "node:path";
 import { LIMITS, slicerContract } from "@platehouse/slicer-contract";
 import { buildSliceable } from "@platehouse/threemf/test/sliceable";
 import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
+import { MOVED_STILL_REFUSED, NOT_MOVED, WORKER_REASONS } from "../src/move.js";
 import { TOO_BIG_DETAIL } from "../src/orca.js";
 import { buildProfiles, loadIndex } from "../src/profiles.js";
 import {
@@ -214,13 +215,24 @@ async function postSlice(
   body: Buffer | string,
   printer = P1S,
   plate: string | number = 1,
+  move = false,
 ) {
-  return fetch(sliceUrl(base, printer, plate), {
+  return fetch(`${sliceUrl(base, printer, plate)}${move ? "&move=1" : ""}`, {
     method: "POST",
     headers: { "content-type": "application/octet-stream" },
     body,
   });
 }
+
+/** Captures what the slicer writes to stdout, one chunk per entry, until restore(). */
+const logged = () => {
+  const written: string[] = [];
+  const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    written.push(String(chunk));
+    return true;
+  });
+  return { lines: written, restore: () => spy.mockRestore() };
+};
 
 const sliceable = () => buildSliceable({ plates: 2, filaments: 2 });
 
@@ -726,17 +738,312 @@ describe("a plate whose objects sit off the bed", () => {
   });
 });
 
+describe("moving a plate onto the bed", () => {
+  const MIB = 1024 * 1024;
+  const REFUSED: OrcaMode = { kind: "offBedUnlessMoved", moved: "ok" };
+  const runsOf = (s: ReturnType<typeof setup>) =>
+    readFileSync(s.fake.runsLog, "utf8").trimEnd().split("\n");
+  const logOf = (stubs: string) => join(stubs, "move.log");
+  /** The set-up with a worker that logs its arguments to move.log in the stubs folder. */
+  const withWorker = (
+    mode: { kind: "moved" } | { kind: "notMoved"; why: string } = { kind: "moved" },
+    orca: OrcaMode = REFUSED,
+    over: Partial<SlicerConfig> = {},
+  ) => {
+    const s = setup({}, orca);
+    const log = logOf(s.stubs);
+    s.config.moveWorker = fakeMoveWorker(s.stubs, { ...mode, log });
+    Object.assign(s.config, over);
+    return { ...s, workerLog: log };
+  };
+  const post = async (base: string, printer = P1S, body: Buffer = sliceable(), move = true) =>
+    slicerContract.sliceResult.parse(await (await postSlice(base, body, printer, 1, move)).json());
+  const failure = (body: Awaited<ReturnType<typeof post>>) => {
+    if (body.status !== "failed") throw new Error("expected a failure");
+    return body;
+  };
+  const absent = (file: string) => expect(() => readFileSync(file)).toThrow();
+
+  test("moves the plate and answers ok with moved: true", async () => {
+    const s = withWorker({ kind: "moved" });
+    const base = await start(s.config);
+    const body = await post(base, A1);
+    expect(body).toMatchObject({ status: "ok", moved: true });
+    const runs = runsOf(s);
+    expect(runs).toHaveLength(2);
+    const second = (runs[1] ?? "").split(" ");
+    const box = dirname(second.at(-1) ?? "");
+    expect(second.at(-1)).toBe(join(box, "input-moved.3mf"));
+    expect(second[second.indexOf("--outputdir") + 1]).toBe(join(box, "out-moved"));
+    const worker = JSON.parse(readFileSync(s.workerLog, "utf8").trim());
+    expect(worker[0]).toBe(join(dirname(box), "move-input.3mf"));
+    expect(worker[2]).toBe("1");
+    expect(JSON.parse(worker[3])).toEqual({
+      rect: { minX: 0, minY: 0, maxX: 180, maxY: 180 },
+      exclude: null,
+    });
+  });
+
+  test.each(WORKER_REASONS)(
+    "a worker that does not move (%s) is bed_too_small after one run",
+    async (why) => {
+      const s = withWorker({ kind: "notMoved", why });
+      const base = await start(s.config);
+      const body = failure(await post(base));
+      expect(body).toMatchObject({ status: "failed", code: -50, reason: "bed_too_small" });
+      expect(body.detail).toBe(`${TOO_BIG_DETAIL} ${NOT_MOVED[why]} Nothing to slice on the bed.`);
+      expect(runsOf(s)).toHaveLength(1);
+    },
+  );
+
+  test("without move=1 nothing changes", async () => {
+    const s = withWorker({ kind: "moved" });
+    const base = await start(s.config);
+    const body = failure(await post(base, P1S, sliceable(), false));
+    expect(body).toMatchObject({ code: -50, reason: "bed_too_small" });
+    expect(body.detail).toBe(`${TOO_BIG_DETAIL} Nothing to slice on the bed.`);
+    expect(runsOf(s)).toHaveLength(1);
+    absent(s.workerLog);
+  });
+
+  test("unsandboxed, nothing moves", async () => {
+    const s = withWorker({ kind: "moved" });
+    s.config.allowUnsandboxed = true;
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { abi: 5 });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    const body = failure(await post(base));
+    expect(body.reason).toBe("bed_too_small");
+    expect(body.detail).toBe(
+      `${TOO_BIG_DETAIL} ${NOT_MOVED.sandbox_off} Nothing to slice on the bed.`,
+    );
+    expect(runsOf(s)).toHaveLength(1);
+    absent(s.workerLog);
+  });
+
+  test("a bed that is not a rectangle is not moved, and no worker starts", async () => {
+    const tree = profileTree();
+    put(tree, "BBL/machine/Bambu Lab A1 0.4 nozzle.json", {
+      type: "machine",
+      name: "Bambu Lab A1 0.4 nozzle",
+      inherits: "fdm_bbl_3dp_001_common",
+      from: "system",
+      instantiation: "true",
+      printer_model: "Bambu Lab A1",
+      nozzle_diameter: ["0.4"],
+      printable_area: ["0x0", "180x0", "180x90", "90x180", "0x180"],
+      default_print_profile: "0.20mm Standard @BBL A1",
+    });
+    const s = setup({}, REFUSED, tree);
+    const log = logOf(s.stubs);
+    s.config.moveWorker = fakeMoveWorker(s.stubs, { kind: "moved", log });
+    const base = await start(s.config);
+    const body = failure(await post(base, A1));
+    expect(body.detail).toBe(
+      `${TOO_BIG_DETAIL} ${NOT_MOVED.bed_shape} Nothing to slice on the bed.`,
+    );
+    expect(runsOf(s)).toHaveLength(1);
+    absent(log);
+  });
+
+  test("too little room in /work is not moved, and no worker starts", async () => {
+    const body = sliceable();
+    const s = withWorker({ kind: "moved" });
+    const base = await start(s.config);
+    workSpace.free = () => body.length + 128 * MIB - 1;
+    const refused = failure(await post(base, P1S, body));
+    expect(refused.detail).toBe(
+      `${TOO_BIG_DETAIL} ${NOT_MOVED.no_space} Nothing to slice on the bed.`,
+    );
+    expect(runsOf(s)).toHaveLength(1);
+    absent(s.workerLog);
+    workSpace.free = () => body.length + 128 * MIB;
+    expect(await post(base, P1S, body)).toMatchObject({ status: "ok", moved: true });
+  });
+
+  test.each([
+    [
+      "a link",
+      (s: ReturnType<typeof setup>) => ({ kind: "copyLink", target: s.fake.bin }) as const,
+    ],
+    ["a FIFO", () => ({ kind: "copyFifo" }) as const],
+    ["a folder", () => ({ kind: "copyFolder" }) as const],
+    ["missing", () => ({ kind: "noCopy" }) as const],
+  ])("the worker's copy as %s is not moved, and no second run starts", async (_name, mode) => {
+    const s = setup({}, REFUSED);
+    s.config.moveWorker = fakeMoveWorker(s.stubs, mode(s));
+    const base = await start(s.config);
+    const body = failure(await post(base));
+    expect(body.detail).toBe(`${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`);
+    expect(runsOf(s)).toHaveLength(1);
+  });
+
+  test.each([
+    ["a link", { kind: "resultLink", target: "/etc/hostname" }],
+    ["over 64 KiB", { kind: "bigResult" }],
+    ["malformed", { kind: "badResult" }],
+    ["a crash", { kind: "crash" }],
+  ] as const)("a result.json that is %s is not moved", async (_name, mode) => {
+    const s = setup({}, REFUSED);
+    s.config.moveWorker = fakeMoveWorker(s.stubs, mode);
+    const lines = logged();
+    let body: ReturnType<typeof failure>;
+    try {
+      const base = await start(s.config);
+      body = failure(await post(base));
+    } finally {
+      lines.restore();
+    }
+    expect(body.detail).toBe(`${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`);
+    expect(runsOf(s)).toHaveLength(1);
+    if (mode.kind === "crash") {
+      // The worker's own words go to the log only, never to the caller.
+      expect(body.detail).not.toContain("boom");
+      expect(lines.lines.join("")).toContain("boom");
+    }
+  });
+
+  test("the deadline is shared", async () => {
+    const s = withWorker(
+      { kind: "moved" },
+      { kind: "offBedUnlessMoved", moved: "ok", delaySeconds: 2 },
+    );
+    s.config.sliceTimeoutSeconds = 30;
+    const base = await start(s.config);
+    expect(await post(base)).toMatchObject({ status: "ok", moved: true });
+    const cpu = readFileSync(s.prlimit.argsLog, "utf8")
+      .split("\n")
+      .find((a) => a.startsWith("--cpu="));
+    const seconds = Number(cpu?.slice("--cpu=".length));
+    // ceil(28) * 4 + 60 is 172 once the first run has taken two seconds.
+    expect(seconds).toBeLessThanOrEqual(172);
+    expect(seconds).toBeGreaterThanOrEqual(160);
+  });
+
+  test("a moved slice that runs past the deadline is a timeout", async () => {
+    const s = withWorker(
+      { kind: "moved" },
+      { kind: "offBedUnlessMoved", moved: "sleep", delaySeconds: 1 },
+    );
+    s.config.sliceTimeoutSeconds = 3;
+    const base = await start(s.config);
+    const started = Date.now();
+    const body = failure(await post(base));
+    expect(body.reason).toBe("timeout");
+    expect(body.detail).toBe("Slicing took longer than 3 s and was stopped.");
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  test("a worker that runs past the deadline is a timeout, and no second run starts", async () => {
+    const s = setup({}, REFUSED);
+    const pidFile = join(s.stubs, "worker.pid");
+    s.config.moveWorker = fakeMoveWorker(s.stubs, { kind: "sleep", pidFile });
+    s.config.sliceTimeoutSeconds = 2;
+    const base = await start(s.config);
+    const body = failure(await post(base));
+    expect(body.reason).toBe("timeout");
+    expect(body.detail).toBe("Slicing took longer than 2 s and was stopped.");
+    expect(runsOf(s)).toHaveLength(1);
+    await waitFor(() => !alive(Number(readFileSync(pidFile, "utf8"))));
+  });
+
+  test("a clean -50 on the moved copy is bed_too_small, still refused", async () => {
+    const s = withWorker({ kind: "moved" }, { kind: "offBedUnlessMoved", moved: "offBed" });
+    const base = await start(s.config);
+    const body = failure(await post(base));
+    expect(body).toMatchObject({ code: -50, reason: "bed_too_small" });
+    expect(body.detail).toBe(
+      `${TOO_BIG_DETAIL} ${MOVED_STILL_REFUSED} Nothing to slice on the bed.`,
+    );
+    expect(runsOf(s)).toHaveLength(2);
+  });
+
+  test("a -52 on the moved copy is bed_too_small with Orca's detail", async () => {
+    const s = withWorker({ kind: "moved" }, { kind: "offBedUnlessMoved", moved: "partlyOff" });
+    const base = await start(s.config);
+    const body = await post(base);
+    expect(body).toMatchObject({ status: "failed", code: -52, reason: "bed_too_small" });
+    expect(body).not.toHaveProperty("moved");
+  });
+
+  test("a client that leaves during the first run starts no worker", async () => {
+    const s = withWorker(
+      { kind: "moved" },
+      { kind: "offBedUnlessMoved", moved: "ok", delaySeconds: 1 },
+    );
+    const base = await start(s.config);
+    const controller = new AbortController();
+    const gone = fetch(`${sliceUrl(base, P1S, 1)}&move=1`, {
+      method: "POST",
+      body: sliceable(),
+      signal: controller.signal,
+    }).catch(() => null);
+    setTimeout(() => controller.abort(), 300);
+    await gone;
+    await new Promise((r) => setTimeout(r, 2500));
+    absent(s.workerLog);
+    expect((await postSlice(base, sliceable())).status).toBe(200);
+  }, 15_000);
+
+  test("the log says whether the plate moved", async () => {
+    const lines = logged();
+    try {
+      const s = withWorker({ kind: "moved" });
+      const base = await start(s.config);
+      await post(base, A1);
+      const n = withWorker({ kind: "notMoved", why: "too_wide" });
+      const base2 = await start(n.config);
+      await post(base2, A1);
+    } finally {
+      lines.restore();
+    }
+    const text = lines.lines.join("");
+    expect(text).toContain(`move plate 1 on ${A1}: moved by -130.0, -130.0 mm`);
+    expect(text).toContain(`move plate 1 on ${A1}: not moved (too_wide)`);
+  });
+
+  describe("the input the sandboxed Orca may have changed", () => {
+    test.each([
+      ["a link", "symlink"],
+      ["hard-linked", "hardlink"],
+      ["a folder", "folder"],
+    ] as const)("an input that is %s is not moved, and no worker starts", async (_name, tamper) => {
+      const s = withWorker({ kind: "moved" }, { kind: "offBedUnlessMoved", moved: "ok", tamper });
+      const base = await start(s.config);
+      const body = failure(await post(base));
+      expect(body.detail).toBe(
+        `${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`,
+      );
+      expect(runsOf(s)).toHaveLength(1);
+      absent(s.workerLog);
+    });
+
+    test("an input too large for the worker's limit is not moved, and the throw is logged", async () => {
+      const s = withWorker(
+        { kind: "moved" },
+        { kind: "offBedUnlessMoved", moved: "ok", tamper: "huge" },
+      );
+      const lines = logged();
+      let body: ReturnType<typeof failure>;
+      try {
+        const base = await start(s.config);
+        workSpace.free = () => 1e12;
+        body = failure(await post(base));
+      } finally {
+        lines.restore();
+      }
+      expect(body.detail).toBe(
+        `${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`,
+      );
+      expect(lines.lines.join("")).toContain("the move worker needs a file-size limit");
+      expect(runsOf(s)).toHaveLength(1);
+      absent(s.workerLog);
+    });
+  });
+});
+
 describe("sandbox self-test", () => {
   const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").length;
   const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const logged = () => {
-    const written: string[] = [];
-    const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-      written.push(String(chunk));
-      return true;
-    });
-    return { lines: written, restore: () => spy.mockRestore() };
-  };
   const render = (base: string, kind = "stl") =>
     fetch(`${base}/v1/scad/${kind}`, { method: "POST", body: "cube(10);" });
   const sandboxOfHealth = async (base: string) =>

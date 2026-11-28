@@ -47,9 +47,11 @@
 import { randomUUID } from "node:crypto";
 import {
   createWriteStream,
+  lstatSync,
   mkdirSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statfsSync,
 } from "node:fs";
@@ -66,12 +68,20 @@ import {
   type Limits,
   type SandboxOffBody,
   type SandboxState,
+  type SliceResult,
   slicerContract,
 } from "@platehouse/slicer-contract";
 import { readProject } from "@platehouse/threemf";
 import { z } from "zod";
 import { closeLingering, guardRequests, installCrashGuard, whenRequestFails } from "./guard.js";
 import { type KernelInfo, readKernelInfo } from "./kernel.js";
+import {
+  MOVE_COPY_FILE,
+  MOVED_STILL_REFUSED,
+  NOT_MOVED,
+  type NotMovedReason,
+  runMoveWorker,
+} from "./move.js";
 import {
   bedTooSmall,
   isCleanOffBed,
@@ -221,6 +231,11 @@ const seconds = (key: string) =>
  */
 const WORK_MIN_FREE_MIB = 640;
 const MIB = 1024 * 1024;
+
+/** Free space /work needs, beyond the input's size, before a plate is moved: the worker's copy and Orca's second run. */
+const MOVE_COPY_ROOM_BYTES = 128 * MIB;
+/** The move worker's file-size limit beyond the input's size: room for the copy's rewritten parts. */
+const MOVE_FILE_MARGIN_BYTES = 64 * MIB;
 
 const envSchema = z.object({
   PORT: z
@@ -904,6 +919,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
     const query = slicerContract.sliceQuery.safeParse({
       printer: url.searchParams.get("printer") ?? undefined,
       plate: url.searchParams.get("plate") ?? undefined,
+      move: url.searchParams.get("move") ?? undefined,
     });
     if (!query.success) {
       return refuseEarly(res, 400, {
@@ -911,7 +927,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
         message: query.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
       });
     }
-    const { printer, plate } = query.data;
+    const { printer, plate, move } = query.data;
     const machineFile = menu.has(printer) ? profiles.machineFile(printer) : null;
     if (!machineFile) {
       return refuseEarly(res, 400, { error: "bad_request", message: "unknown printer" });
@@ -954,17 +970,15 @@ export function createSlicer(config: SlicerConfig): Slicer {
 
       const slots = [...project.projectFilaments].sort((a, b) => a.slot - b.slot);
       const picks = slots.map((f) => profiles.filamentFor(printer, f.type));
-      const outDir = join(box, "out");
-      const timeFile = join(dir, "time.txt");
-      const args = orcaArgs({
+      const ctx = {
+        orcaVersion: config.orcaVersion,
         plate,
-        mstpp: config.slicePlateSeconds,
-        dataDir: join(box, "data"),
-        outDir,
-        machineFile,
-        filamentFiles: picks.map((p) => p?.file ?? ""),
-        input,
-      });
+        printer,
+        process: project.processName ?? null,
+        filamentProfiles: picks.map((p) => p?.profile ?? null),
+        projectFilaments: slots.map((f) => ({ slot: f.slot, type: f.type, colour: f.colour })),
+        timeoutSeconds: config.sliceTimeoutSeconds,
+      };
       // choom, then prlimit, then GNU time, outside the sandbox so it can write its
       // report to the job folder, then landrun with Orca's rules, then Orca
       // (oomFirst, prlimitCommand). Unsandboxed, landrun is left out. Orca's
@@ -975,42 +989,166 @@ export function createSlicer(config: SlicerConfig): Slicer {
       // appimage_lib_policy.sh), and prlimit also util-linux's
       // libsmartcols; landrun is static.
       const rules = sandboxRules("orca", sandboxPaths(config, box));
-      const { bin, args: command } = oomFirst(
-        config,
-        prlimitCommand({
-          program: "orca",
-          timeoutSeconds: config.sliceTimeoutSeconds,
-          outside: [config.timeBin, "-v", "-o", timeFile],
-          landrun: gate === "run" ? { bin: config.landrunBin, rules } : null,
-          command: [config.orcaBin, ...args],
-        }),
-      );
-      const run = await runGroup(bin, command, {
-        cwd: box,
-        env: rules.env,
-        timeoutMs: config.sliceTimeoutSeconds * 1000,
-        track: job.track,
-      });
-      let result = sliceOutcome(
-        {
-          orcaVersion: config.orcaVersion,
+      const runOrca = async (o: {
+        input: string;
+        outDir: string;
+        timeFile: string;
+        timeoutMs: number;
+      }) => {
+        const args = orcaArgs({
           plate,
-          printer,
-          process: project.processName ?? null,
-          filamentProfiles: picks.map((p) => p?.profile ?? null),
-          projectFilaments: slots.map((f) => ({ slot: f.slot, type: f.type, colour: f.colour })),
-          timeoutSeconds: config.sliceTimeoutSeconds,
-        },
-        run,
-        { outDir, timeFile },
-      );
+          mstpp: config.slicePlateSeconds,
+          dataDir: join(box, "data"),
+          outDir: o.outDir,
+          machineFile,
+          filamentFiles: picks.map((p) => p?.file ?? ""),
+          input: o.input,
+        });
+        const { bin, args: command } = oomFirst(
+          config,
+          prlimitCommand({
+            program: "orca",
+            timeoutSeconds: Math.ceil(o.timeoutMs / 1000),
+            outside: [config.timeBin, "-v", "-o", o.timeFile],
+            landrun: gate === "run" ? { bin: config.landrunBin, rules } : null,
+            command: [config.orcaBin, ...args],
+          }),
+        );
+        const run = await runGroup(bin, command, {
+          cwd: box,
+          env: rules.env,
+          timeoutMs: o.timeoutMs,
+          track: job.track,
+        });
+        const result = sliceOutcome(ctx, run, { outDir: o.outDir, timeFile: o.timeFile });
+        return { run, result };
+      };
+      // One deadline for the whole request: the moved copy's run gets what is left.
+      const deadline = Date.now() + config.sliceTimeoutSeconds * 1000;
+      const first = await runOrca({
+        input,
+        outDir: join(box, "out"),
+        timeFile: join(dir, "time.txt"),
+        timeoutMs: config.sliceTimeoutSeconds * 1000,
+      });
+      let { run } = first;
+      let result: SliceResult = first.result;
       // A clean -50 on a plate that has objects: they sit off this printer's
       // bed (a project laid out for a bigger one), so say the plate is too big.
+      // When the caller asked (move=1), the plate is first moved to the middle
+      // of the bed by the sandboxed worker and the moved copy sliced.
       if (
         isCleanOffBed(result, run) &&
         (project.plates.find((p) => p.index === plate)?.objectCount ?? 0) > 0
       ) {
-        result = bedTooSmall(result);
+        if (!move) {
+          result = bedTooSmall(result);
+        } else {
+          const refusal = result;
+          const mlog = (text: string) => log(`move plate ${plate} on ${printer}: ${text}`);
+          const timeout = () =>
+            sliceOutcome(
+              ctx,
+              {
+                code: null,
+                signal: null,
+                timedOut: true,
+                wallMs: run.wallMs,
+                stdoutTail: "",
+                stderrTail: "",
+              },
+              { outDir: join(box, "out"), timeFile: join(dir, "time.txt") },
+            );
+          // Every way a plate is not moved answers the first run's refusal with
+          // the reason. The detail of a failure is the worker's or the file
+          // system's own words, so it goes to the log and not to the caller.
+          const notMoved = (why: NotMovedReason, detail?: string) => {
+            mlog(`not moved (${why})${detail ? `: ${detail}` : ""}`);
+            return bedTooSmall(refusal, NOT_MOVED[why]);
+          };
+          const outcome = await (async (): Promise<SliceResult | null> => {
+            if (gate !== "run") return notMoved("sandbox_off");
+            if (res.destroyed) return null;
+            const left = deadline - Date.now();
+            if (left <= 0) return timeout();
+            const bed = profiles.bed(printer);
+            if (!bed?.rect) return notMoved("bed_shape");
+            // Orca's sandbox may write its own folder, input.3mf included. The
+            // input is taken out of it, to a file only the server can write,
+            // and must still be one plain file with no other name.
+            const moveInput = join(dir, "move-input.3mf");
+            let size: number;
+            try {
+              renameSync(input, moveInput);
+              const stat = lstatSync(moveInput);
+              if (!stat.isFile() || stat.nlink !== 1) {
+                return notMoved("failed", "the input is not one plain file");
+              }
+              size = stat.size;
+            } catch (err) {
+              return notMoved("failed", err instanceof Error ? err.message : String(err));
+            }
+            const free = workFreeBytes();
+            if (free === null || free < size + MOVE_COPY_ROOM_BYTES) return notMoved("no_space");
+            const moveDir = join(dir, "move");
+            let worker: Awaited<ReturnType<typeof runMoveWorker>>;
+            try {
+              mkdirSync(moveDir);
+              worker = await runMoveWorker(
+                {
+                  ...config,
+                  worker: config.moveWorker,
+                  input: moveInput,
+                  plate,
+                  bed,
+                  timeoutMs: left,
+                  fileSizeBytes: size + MOVE_FILE_MARGIN_BYTES,
+                },
+                moveDir,
+                job.track,
+              );
+            } catch (err) {
+              return notMoved("failed", err instanceof Error ? err.message : String(err));
+            }
+            if (worker.kind === "timedOut") return timeout();
+            if (worker.kind === "failed") return notMoved("failed", worker.detail);
+            if (!worker.result.moved) return notMoved(worker.result.why);
+            mlog(`moved by ${worker.result.dx.toFixed(1)}, ${worker.result.dy.toFixed(1)} mm`);
+            // The worker's copy must be one plain file, before and after it is
+            // taken into Orca's folder, where Orca's sandbox could swap it.
+            const movedInput = join(box, "input-moved.3mf");
+            try {
+              if (!lstatSync(join(moveDir, MOVE_COPY_FILE)).isFile())
+                return notMoved("failed", "the copy is not a file");
+              renameSync(join(moveDir, MOVE_COPY_FILE), movedInput);
+              if (!lstatSync(movedInput).isFile()) {
+                rmSync(movedInput, { force: true });
+                return notMoved("failed", "the copy is not a file");
+              }
+            } catch (err) {
+              return notMoved("failed", err instanceof Error ? err.message : String(err));
+            }
+            if (res.destroyed) return null;
+            const left2 = deadline - Date.now();
+            if (left2 <= 0) return timeout();
+            const outMoved = join(box, "out-moved");
+            mkdirSync(outMoved);
+            const second = await runOrca({
+              input: movedInput,
+              outDir: outMoved,
+              timeFile: join(dir, "time-moved.txt"),
+              timeoutMs: left2,
+            });
+            run = second.run;
+            if (second.result.status === "ok") return { ...second.result, moved: true };
+            if (isCleanOffBed(second.result, second.run)) {
+              return bedTooSmall(second.result, MOVED_STILL_REFUSED);
+            }
+            return second.result;
+          })();
+          if (outcome === null) return;
+          result = outcome;
+        }
       }
       log(
         `slice plate ${plate} on ${printer}: ${result.status === "ok" ? `ok ${result.timeSeconds} s ${result.weightGrams} g` : `${result.reason} (${result.code})`} in ${run.wallMs} ms`,

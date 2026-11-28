@@ -32,7 +32,22 @@ export type OrcaMode =
   | { kind: "noStats" }
   /** Leaves a FIFO named result.json, as code inside Orca could. */
   | { kind: "fifoResult" }
-  | { kind: "sleep" };
+  | { kind: "sleep" }
+  /**
+   * Refuses the plate with a clean -50 (after sleeping delaySeconds) unless
+   * its last argument is the moved copy (input-moved.3mf); then it acts as
+   * `moved`: "ok" slices, "offBed" refuses again, "partlyOff" writes -52,
+   * "sleep" waits for a kill. On the refusal, tamper changes the input as
+   * code inside Orca could, which may write its own folder: a link in its
+   * place, a second hard link to it, a folder, or a sparse file near the
+   * move worker's size limit.
+   */
+  | {
+      kind: "offBedUnlessMoved";
+      moved: "ok" | "offBed" | "partlyOff" | "sleep";
+      delaySeconds?: number;
+      tamper?: "symlink" | "hardlink" | "folder" | "huge";
+    };
 
 /**
  * A fake orca-slicer. It writes every argument, one per line, to args.log in
@@ -50,6 +65,8 @@ export function fakeOrca(
 : > '${argsLog}'
 for a in "$@"; do printf '%s\\n' "$a" >> '${argsLog}'; done
 printf '%s\\n' "$*" >> '${runsLog}'
+last=""
+for a in "$@"; do last="$a"; done
 out=""; plate=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -98,6 +115,40 @@ printf '%s %s\\n' "$$" "$child" > '${pids}'
 wait
 `;
       break;
+    case "offBedUnlessMoved": {
+      const tampers = {
+        symlink: `rm -f "$last"; ln -s /etc/hostname "$last"`,
+        hardlink: `ln "$last" "$last.link"`,
+        folder: `rm -f "$last"; mkdir "$last"`,
+        huge: `dd if=/dev/zero of="$last" bs=1 count=1 seek=1048575999 2>/dev/null`,
+      };
+      const tamper = mode.tamper ? tampers[mode.tamper] : "";
+      const refuse = (code: number, error: string) =>
+        `printf '%s' '${JSON.stringify({ return_code: code, error_string: error })}' > "$out/result.json"
+exit ${(code + 256) % 256}
+`;
+      const moved = {
+        ok: `printf '{"return_code":0,"error_string":"Success."}' > "$out/result.json"
+printf '{"version":1,"summary":{"time":1,"weight":1,"filaments":[{"id":1,"weight":1,"volume":1}]}}' > "$out/plate_$plate.statistics.json"
+exit 0
+`,
+        offBed: refuse(-50, "Nothing to slice on the bed."),
+        partlyOff: refuse(-52, "partly off"),
+        sleep: `sleep 30 &
+child=$!
+printf '%s %s\\n' "$$" "$child" > '${pids}'
+wait
+`,
+      }[mode.moved];
+      body = `case "$last" in
+  *input-moved.3mf)
+${moved}    ;;
+esac
+sleep ${mode.delaySeconds ?? 0}
+${tamper}
+${refuse(-50, "Nothing to slice on the bed.")}`;
+      break;
+    }
   }
   return { bin: writeScript(join(dir, "orca"), head + body), argsLog, pids, runsLog };
 }

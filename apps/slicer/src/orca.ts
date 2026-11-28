@@ -88,12 +88,17 @@ export function isCleanOffBed(result: SliceResult, run: GroupResult): result is 
   );
 }
 
-/** A clean -50 for a plate with objects: none of them fits the bed. */
-export function bedTooSmall(refusal: Failed): SliceResult {
+/**
+ * A clean -50 for a plate with objects: none of them fits the bed. `why`, when
+ * given, is the sentence that says what became of the plate's move.
+ */
+export function bedTooSmall(refusal: Failed, why?: string): SliceResult {
   return {
     ...refusal,
     reason: "bed_too_small",
-    detail: cut(`${TOO_BIG_DETAIL} ${refusal.detail}`),
+    detail: cut(
+      why ? `${TOO_BIG_DETAIL} ${why} ${refusal.detail}` : `${TOO_BIG_DETAIL} ${refusal.detail}`,
+    ),
   };
 }
 
