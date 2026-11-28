@@ -28,10 +28,35 @@ import {
   writeMovedCopy,
 } from "../src/index.js";
 import { MAX_EXTRA_FIELDS, MAX_ZIP_ENTRIES } from "../src/limits.js";
+import { ItemShifter, writeMovedCopyWith } from "../src/move-copy.js";
 import { buildZip, writeTmp, type ZipEntry } from "./support/fixture-builder.js";
-import { FAMILIES, type Family, hostile } from "./support/hostile.js";
+import { FAMILIES, type Family, hostile, overlappingZip } from "./support/hostile.js";
 import { boxMesh, moved } from "./support/plate-models.js";
 import { buildSliceable, sliceableEntries } from "./support/sliceable.js";
+
+// Two file-system faults the writer must survive, switched on by a test: a
+// cleanup that cannot remove the copy, and a write that writes nothing.
+const io = vi.hoisted(() => ({ failRm: false, writeNothing: false }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    open: async (...args: Parameters<typeof real.open>) => {
+      const handle = await real.open(...args);
+      if (io.writeNothing && args[1] === "wx") {
+        handle.write = (async (buffer: Buffer) => ({
+          bytesWritten: 0,
+          buffer,
+        })) as unknown as typeof handle.write;
+      }
+      return handle;
+    },
+    rm: async (...args: Parameters<typeof real.rm>) => {
+      if (io.failRm) throw Object.assign(new Error("rm failed"), { code: "EBUSY" });
+      return real.rm(...args);
+    },
+  };
+});
 
 const MODEL = "3D/3dmodel.model";
 const MiB = 1024 * 1024;
@@ -415,7 +440,9 @@ describe("writeMovedCopy", () => {
     const input = writeTmp(buildSliceable({ plates: 1, filaments: 1 }));
     const out = outPath();
     writeFileSync(out, "already here");
-    await expect(writeMovedCopy(input, out, { items: [0], dx: 1, dy: 1 })).rejects.toThrow();
+    await expect(writeMovedCopy(input, out, { items: [0], dx: 1, dy: 1 })).rejects.toMatchObject({
+      code: "EEXIST",
+    });
     expect(readFileSync(out, "utf8")).toBe("already here");
   });
 
@@ -566,7 +593,298 @@ describe("writeMovedCopy refuses", () => {
 
   it("a model part that ends inside a tag, as damaged", async () => {
     const input = handZip(`${handModel("<build></build>")}<item objectid="1"`);
-    expect(await refusal(input, { items: [], dx: 1, dy: 1 })).toBe("damaged");
+    expect(await refusal(input, { items: [0], dx: 1, dy: 1 })).toBe("damaged");
+  });
+});
+
+describe("writeMovedCopy refuses (review round 1)", () => {
+  const plainModel = () =>
+    handModel(`<build><item objectid="1" transform="${moved(1, 1)}"/></build>`);
+
+  it("entries whose stored bytes overlap, as entry, before writing anything", async () => {
+    const input = writeTmp(
+      overlappingZip([
+        { name: MODEL, data: plainModel() },
+        { name: "Metadata/blob.bin", data: Buffer.alloc(4096, 7) },
+        { name: "Metadata/again.bin", data: "", sameBytesAs: "Metadata/blob.bin" },
+      ]),
+    );
+    expect(await refusal(input, { items: [0], dx: 1, dy: 1 })).toBe("entry");
+  });
+
+  it("two entry names that differ only in case, as entry", async () => {
+    const input = writeTmp(
+      buildZip([
+        { name: MODEL, data: plainModel() },
+        { name: "Metadata/A.config", data: "a" },
+        { name: "metadata/a.CONFIG", data: "b" },
+      ]),
+    );
+    expect(await refusal(input, { items: [0], dx: 1, dy: 1 })).toBe("entry");
+  });
+
+  it("two entry names that differ only in a backslash for a slash, as entry", async () => {
+    const input = writeTmp(
+      buildZip([
+        { name: MODEL, data: plainModel() },
+        { name: "3D\\3dmodel.model", data: plainModel() },
+      ]),
+    );
+    expect(await refusal(input, { items: [0], dx: 1, dy: 1 })).toBe("entry");
+  });
+
+  it("a moved item tag with a namespace prefix, as build; an unmoved one is copied", async () => {
+    const model = handModel(
+      `<build><item objectid="1" transform="${moved(1, 1)}"/><x:item objectid="1" transform="${moved(2, 2)}"/></build>`,
+    );
+    expect(await refusal(handZip(model), { items: [1], dx: 1, dy: 1 })).toBe("build");
+    const out = outPath();
+    await writeMovedCopy(handZip(model), out, { items: [0], dx: 1, dy: 1 });
+    expect(existsSync(out)).toBe(true);
+  });
+
+  it("a moved item whose transform attribute has a namespace prefix, as build", async () => {
+    const input = handZip(
+      handModel(`<build><item objectid="1" x:transform="${moved(1, 1)}"/></build>`),
+    );
+    expect(await refusal(input, { items: [0], dx: 1, dy: 1 })).toBe("build");
+  });
+
+  it("moves the plain transform when it comes before a prefixed one", async () => {
+    const model = handModel(
+      `<build><item objectid="1" transform="${moved(1, 1)}" x:transform="${moved(9, 9)}"/></build>`,
+    );
+    const out = outPath();
+    await writeMovedCopy(handZip(model), out, { items: [0], dx: 1, dy: 1 });
+    expect(itemTags((await modelBytes(out)).toString("utf8"))).toEqual([
+      `<item objectid="1" transform="1 0 0 0 1 0 0 0 1 2.000000 2.000000 0" x:transform="${moved(9, 9)}"/>`,
+    ]);
+  });
+
+  it("a shift that is not finite or is over 200,000 mm, as range, before opening anything", async () => {
+    const missing = join(mkdtempSync(join(tmpdir(), "platehouse-move-")), "none.3mf");
+    for (const [dx, dy] of [
+      [Number.POSITIVE_INFINITY, 0],
+      [0, Number.NaN],
+      [200_000.5, 0],
+      [0, -200_000.5],
+    ] as const) {
+      expect(await refusal(missing, { items: [0], dx, dy }), `${dx}, ${dy}`).toBe("range");
+    }
+    const at = handZip(
+      handModel(`<build><item objectid="1" transform="${moved(-100_000, 100_000)}"/></build>`),
+    );
+    const out = outPath();
+    await writeMovedCopy(at, out, { items: [0], dx: 200_000, dy: -200_000 });
+    expect(itemTags((await modelBytes(out)).toString("utf8"))[0]).toContain(
+      "100000.000000 -100000.000000 0",
+    );
+  });
+
+  it("no items to move, as build, before opening anything", async () => {
+    const missing = join(mkdtempSync(join(tmpdir(), "platehouse-move-")), "none.3mf");
+    expect(await refusal(missing, { items: [], dx: 1, dy: 1 })).toBe("build");
+  });
+});
+
+describe("the copy's size", () => {
+  it("is capped at the input's size plus 64 MiB by default", () => {
+    expect(MOVE_COPY_LIMITS.growthBytes).toBe(67_108_864);
+  });
+
+  it("a copy over its ceiling is refused mid-write as build, and a copy at it is written", async () => {
+    const input = writeTmp(buildSliceable({ plates: 2, filaments: 2 }));
+    const shift = { items: [0], dx: 1, dy: 1 };
+    const first = outPath();
+    await writeMovedCopy(input, first, shift);
+    const size = readFileSync(first).length;
+
+    const at = outPath();
+    await writeMovedCopyWith(input, at, shift, { outputBytes: size });
+    expect(readFileSync(at).length).toBe(size);
+
+    for (const ceiling of [size - 1, Math.floor(size / 2), 100]) {
+      const out = outPath();
+      let caught: unknown;
+      try {
+        await writeMovedCopyWith(input, out, shift, { outputBytes: ceiling });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, String(ceiling)).toBeInstanceOf(MoveCopyError);
+      expect((caught as MoveCopyError).problem).toBe("build");
+      expect(existsSync(out), String(ceiling)).toBe(false);
+    }
+  });
+});
+
+describe("the copy never needs zip64", () => {
+  async function zip64Message(
+    input: string,
+    ceilings: Parameters<typeof writeMovedCopyWith>[3],
+  ): Promise<string> {
+    const out = outPath();
+    let caught: unknown;
+    try {
+      await writeMovedCopyWith(input, out, { items: [0], dx: 1, dy: 1 }, ceilings);
+    } catch (err) {
+      caught = err;
+    }
+    expect(existsSync(out)).toBe(false);
+    expect(caught).toBeInstanceOf(MoveCopyError);
+    expect((caught as MoveCopyError).problem).toBe("zip64");
+    return (caught as MoveCopyError).message;
+  }
+
+  const model = () => handModel(`<build><item objectid="1" transform="${moved(1, 1)}"/></build>`);
+
+  it("more entries than the ceiling", async () => {
+    const input = writeTmp(
+      buildZip([
+        { name: MODEL, data: model() },
+        { name: "a", data: "x" },
+        { name: "b", data: "x" },
+      ]),
+    );
+    expect(await zip64Message(input, { zip32Entries: 2 })).toMatch(/entries need zip64/);
+  });
+
+  it("an entry's offset over the ceiling", async () => {
+    const input = writeTmp(
+      buildZip([
+        { name: "a", data: "x", method: 0 },
+        { name: "b", data: "x", method: 0 },
+        { name: MODEL, data: model() },
+      ]),
+    );
+    expect(await zip64Message(input, { zip32Bytes: 50 })).toMatch(/offset needs zip64/);
+  });
+
+  it("a copied entry's size over the ceiling", async () => {
+    const input = writeTmp(
+      buildZip([
+        { name: "a", data: Buffer.alloc(200, 1), method: 0 },
+        { name: MODEL, data: model() },
+      ]),
+    );
+    expect(await zip64Message(input, { zip32Bytes: 100 })).toMatch(/an entry's size needs zip64/);
+  });
+
+  it("the model part's size over the ceiling", async () => {
+    const text = model();
+    const input = writeTmp(buildZip([{ name: MODEL, data: text }]));
+    expect(await zip64Message(input, { zip32Bytes: text.length - 10 })).toMatch(
+      /model part's size needs zip64/,
+    );
+  });
+
+  /** The written copy's directory offset and size, from its end record. */
+  async function directoryOf(input: string): Promise<{ offset: number; size: number }> {
+    const out = outPath();
+    await writeMovedCopy(input, out, { items: [0], dx: 1, dy: 1 });
+    const copy = readFileSync(out);
+    return {
+      size: copy.readUInt32LE(copy.length - 10),
+      offset: copy.readUInt32LE(copy.length - 6),
+    };
+  }
+
+  it("the directory's offset over the ceiling", async () => {
+    const input = writeTmp(
+      buildZip([
+        { name: MODEL, data: model() },
+        { name: "blob", data: Buffer.alloc(5000, 3), method: 0 },
+      ]),
+    );
+    const { offset } = await directoryOf(input);
+    expect(await zip64Message(input, { zip32Bytes: offset - 1 })).toMatch(
+      /directory's offset needs zip64/,
+    );
+  });
+
+  it("the directory's size over the ceiling", async () => {
+    const input = writeTmp(
+      buildZip([
+        { name: MODEL, data: model() },
+        ...Array.from({ length: 50 }, (_, i) => ({
+          name: `${String(i).padStart(3, "0")}${"n".repeat(200)}`,
+          data: "",
+          method: 0 as const,
+        })),
+      ]),
+    );
+    const { offset, size } = await directoryOf(input);
+    expect(size).toBeGreaterThan(offset);
+    expect(await zip64Message(input, { zip32Bytes: size - 1 })).toMatch(
+      /directory's size needs zip64/,
+    );
+  });
+});
+
+describe("the shifter", () => {
+  /** Runs text through a shifter in pieces cut at the given offsets. */
+  function shiftInPieces(text: string, cuts: number[], items: number[]): string {
+    const shifter = new ItemShifter({ items, dx: 1, dy: 2 });
+    let out = "";
+    let from = 0;
+    for (const cut of [...cuts, text.length]) {
+      out += shifter.write(text.slice(from, cut));
+      from = cut;
+    }
+    return out + shifter.end();
+  }
+
+  it("gives the same text however a moved item tag is cut", () => {
+    const tag = `<item objectid="1" transform="${moved(3, 4)}"/>`;
+    const text = handModel(`<build><item objectid="1"/>${tag}</build>`);
+    const expected = text.replace(
+      tag,
+      `<item objectid="1" transform="1 0 0 0 1 0 0 0 1 4.000000 6.000000 0"/>`,
+    );
+    const at = text.indexOf(tag);
+    for (let k = at - 2; k <= at + tag.length + 2; k++) {
+      expect(shiftInPieces(text, [k], [1]), `cut at ${k}`).toBe(expected);
+    }
+    const everyChar = Array.from({ length: text.length - 1 }, (_, i) => i + 1);
+    expect(shiftInPieces(text, everyChar, [1])).toBe(expected);
+  });
+});
+
+describe("cleanup", () => {
+  it("keeps the refusal when the copy cannot be removed, with the removal error as its cause", async () => {
+    const input = handZip(handModel('<build><item objectid="1"/></build><build></build>'));
+    const out = outPath();
+    io.failRm = true;
+    let caught: unknown;
+    try {
+      await writeMovedCopy(input, out, { items: [0], dx: 1, dy: 1 });
+    } catch (err) {
+      caught = err;
+    } finally {
+      io.failRm = false;
+    }
+    expect(caught).toBeInstanceOf(MoveCopyError);
+    expect((caught as MoveCopyError).problem).toBe("build");
+    expect((caught as Error).cause).toMatchObject({ message: "rm failed", code: "EBUSY" });
+  });
+
+  it("a write that writes nothing is an error, and the copy is removed", {
+    timeout: 5_000,
+  }, async () => {
+    const input = writeTmp(buildSliceable({ plates: 1, filaments: 1 }));
+    const out = outPath();
+    io.writeNothing = true;
+    let caught: unknown;
+    try {
+      await writeMovedCopy(input, out, { items: [0], dx: 1, dy: 1 });
+    } catch (err) {
+      caught = err;
+    } finally {
+      io.writeNothing = false;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toMatch(/wrote nothing/);
+    expect(existsSync(out)).toBe(false);
   });
 });
 

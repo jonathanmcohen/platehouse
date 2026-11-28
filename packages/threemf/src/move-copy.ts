@@ -40,6 +40,8 @@ const MAX_ZIP32 = 0xfffffffe;
 const MAX_ZIP32_ENTRIES = 0xfffe;
 /** The furthest a moved position may be from the origin, in mm. */
 const MAX_POSITION = 100_000;
+/** The furthest a shift may move anything, in mm: from one edge of the range to the other. */
+const MAX_SHIFT = 2 * MAX_POSITION;
 const ZIP64_EXTRA_FIELD = 0x0001;
 const ZIP64_LOCATOR = 0x07064b50;
 const END_RECORD = 0x06054b50;
@@ -66,7 +68,25 @@ export const MOVE_COPY_LIMITS = Object.freeze({
   buildBytes: 1024 * 1024,
   /** Item start tags in the build section. */
   buildItems: PLATE_MESH_LIMITS.components,
+  /**
+   * Bytes the copy may have beyond the input's size: the worker's file size
+   * limit, so the copy is refused before the limit stops the write.
+   */
+  growthBytes: 64 * 1024 * 1024,
 });
+
+type Shift = { items: readonly number[]; dx: number; dy: number };
+
+/**
+ * Lower ceilings than the defaults, for the tests: the copy's total size in
+ * bytes (by default the input's size plus growthBytes), and the largest
+ * offset or size and the most entries a zip without zip64 can hold.
+ */
+export interface CopyCeilings {
+  outputBytes?: number;
+  zip32Bytes?: number;
+  zip32Entries?: number;
+}
 
 /**
  * Writes output, a copy of input with the build items numbered in
@@ -75,11 +95,18 @@ export const MOVE_COPY_LIMITS = Object.freeze({
  * read right now, after removing output. output must not exist: it is
  * created exclusively, and an existing file is left as it is.
  */
-export async function writeMovedCopy(
+export function writeMovedCopy(input: string, output: string, shift: Shift): Promise<void> {
+  return writeMovedCopyWith(input, output, shift, {});
+}
+
+/** writeMovedCopy under the given ceilings. */
+export async function writeMovedCopyWith(
   input: string,
   output: string,
-  shift: { items: readonly number[]; dx: number; dy: number },
+  shift: Shift,
+  ceilings: CopyCeilings,
 ): Promise<void> {
+  checkShift(shift);
   let source: FileHandle;
   try {
     source = await open(input, "r");
@@ -95,7 +122,7 @@ export async function writeMovedCopy(
   }
   let failure: { err: unknown } | null = null;
   try {
-    await writeCopy(source, target, shift);
+    await writeCopy(source, target, shift, ceilings);
   } catch (err) {
     failure = { err };
   }
@@ -106,17 +133,35 @@ export async function writeMovedCopy(
     failure ??= { err };
   }
   if (failure !== null) {
-    await rm(output, { force: true });
-    throw failure.err instanceof Damaged
-      ? new MoveCopyError("damaged", failure.err.message)
-      : failure.err;
+    const err =
+      failure.err instanceof Damaged
+        ? new MoveCopyError("damaged", failure.err.message)
+        : failure.err;
+    try {
+      await rm(output, { force: true });
+    } catch (rmErr) {
+      // The refusal is what the caller acts on; the failed cleanup goes with it.
+      if (err instanceof Error && err.cause === undefined) err.cause = rmErr;
+    }
+    throw err;
+  }
+}
+
+/** Refuses a shift that could not be applied to any file: no items, or not a finite distance in range. */
+function checkShift(shift: Shift): void {
+  if (shift.items.length === 0) throw new MoveCopyError("build", "no build items to move");
+  for (const d of [shift.dx, shift.dy]) {
+    if (!Number.isFinite(d) || Math.abs(d) > MAX_SHIFT) {
+      throw new MoveCopyError("range", `a shift of ${d} mm is out of range`);
+    }
   }
 }
 
 async function writeCopy(
   source: FileHandle,
   target: FileHandle,
-  shift: { items: readonly number[]; dx: number; dy: number },
+  shift: Shift,
+  ceilings: CopyCeilings,
 ): Promise<void> {
   let size: number;
   try {
@@ -130,10 +175,16 @@ async function writeCopy(
       throw new MoveCopyError("zip64", "the archive has a zip64 end record");
     }
     const entries = await ownRead(() => listEntriesInOrder(zip));
-    checkEntries(entries);
+    const zip32Entries = ceilings.zip32Entries ?? MAX_ZIP32_ENTRIES;
+    checkEntries(entries, zip32Entries);
+    await checkNoOverlap(zip, entries);
     const model = entries.find((e) => e.fileNameRaw.toString("latin1") === MODEL);
     if (model === undefined) throw new MoveCopyError("build", `the file has no ${MODEL}`);
-    const writer = new ZipWriter(target);
+    const writer = new ZipWriter(target, {
+      outputBytes: ceilings.outputBytes ?? size + MOVE_COPY_LIMITS.growthBytes,
+      zip32Bytes: ceilings.zip32Bytes ?? MAX_ZIP32,
+      zip32Entries,
+    });
     for (const entry of entries) {
       if (entry === model) {
         const shifter = new ItemShifter(shift);
@@ -176,14 +227,19 @@ async function hasZip64Locator(source: FileHandle, size: number): Promise<boolea
   throw new Damaged("no end record");
 }
 
-/** Refuses what the copy cannot carry: duplicates, zip64, encryption, other methods. */
-function checkEntries(entries: yauzl.Entry[]): void {
-  if (entries.length > MAX_ZIP32_ENTRIES) {
+/**
+ * Refuses what the copy cannot carry: zip64, encryption, other methods, and a
+ * repeated name. Names are compared as Orca's zip reader finds them, ignoring
+ * case and with a backslash read as /, so the copy never holds two entries it could
+ * mistake for each other.
+ */
+function checkEntries(entries: yauzl.Entry[], zip32Entries: number): void {
+  if (entries.length > zip32Entries) {
     throw new MoveCopyError("zip64", `${entries.length} entries need zip64`);
   }
   const names = new Set<string>();
   for (const entry of entries) {
-    const name = entry.fileNameRaw.toString("latin1");
+    const name = entry.fileNameRaw.toString("latin1").toLowerCase().replaceAll("\\", "/");
     if (names.has(name)) throw new MoveCopyError("entry", "an entry name is repeated");
     names.add(name);
     if (entry.extraFields.some((f) => f.id === ZIP64_EXTRA_FIELD)) {
@@ -192,6 +248,32 @@ function checkEntries(entries: yauzl.Entry[]): void {
     if (entry.isEncrypted()) throw new MoveCopyError("entry", "an entry is encrypted");
     if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
       throw new MoveCopyError("entry", `an entry uses method ${entry.compressionMethod}`);
+    }
+  }
+}
+
+/**
+ * Refuses entries whose stored bytes overlap: each entry's local header,
+ * name, extra field and data, as the local header gives them, must end at or
+ * before the next entry's local header starts. Each entry is then copied
+ * from bytes no other entry uses, so the copied entries together are never
+ * larger than the input.
+ */
+async function checkNoOverlap(zip: yauzl.ZipFile, entries: yauzl.Entry[]): Promise<void> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const entry of entries) {
+    const { fileDataStart } = await ownRead(() =>
+      zip.readLocalFileHeaderPromise(entry, { minimal: true }),
+    );
+    ranges.push({
+      start: entry.relativeOffsetOfLocalHeader,
+      end: fileDataStart + entry.compressedSize,
+    });
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < ranges.length; i++) {
+    if ((ranges[i - 1] as { end: number }).end > (ranges[i] as { start: number }).start) {
+      throw new MoveCopyError("entry", "two entries share stored bytes");
     }
   }
 }
@@ -267,7 +349,7 @@ async function* modelText(
  * moved. Text is handed back only up to the scanner's settled offset, or a
  * tag's start or end, so it is never cut inside a tag or a surrogate pair.
  */
-class ItemShifter {
+export class ItemShifter {
   private readonly scanner: TagScanner;
   private readonly wanted: ReadonlySet<number>;
   private readonly shifted = new Set<number>();
@@ -374,6 +456,13 @@ class ItemShifter {
 
   /** The item tag's text with its transform moved. original is the tag's text, < to >. */
   private moved(tag: Tag, original: string, index: number): string {
+    // The reader counts <x:item> and reads x:transform by their local names;
+    // Orca's reader takes only <item> and transform, so a prefixed one would
+    // be moved here and not there.
+    const qualified = /^[^\s/>]+/.exec(tag.raw)?.[0] ?? "";
+    if (qualified !== "item") {
+      throw new MoveCopyError("build", `build item ${index} is a <${qualified}>, not an <item>`);
+    }
     const value = attrs(tag.raw).get("transform");
     const t = transformOf(value);
     if (t === null) {
@@ -392,11 +481,25 @@ class ItemShifter {
     }
     const span = attrSpan(tag.raw, "transform");
     if (span === null) throw new Error("attrs and attrSpan disagree on a transform");
+    if (attributeNameBefore(tag.raw, span.start) !== "transform") {
+      throw new MoveCopyError("build", `build item ${index}'s transform has a namespace prefix`);
+    }
     const tokens = value.trim().split(/\s+/);
     tokens[9] = x.toFixed(6);
     tokens[10] = y.toFixed(6);
     return original.slice(0, 1 + span.start) + tokens.join(" ") + original.slice(1 + span.end);
   }
+}
+
+/**
+ * The qualified name of the attribute whose quoted value starts at
+ * valueStart in raw: the run of name characters before its =, as the
+ * attribute walker in xml-scan.ts reads it (\s is the walker's space).
+ */
+function attributeNameBefore(raw: string, valueStart: number): string | undefined {
+  const beforeQuote = raw.slice(0, valueStart - 1).trimEnd();
+  if (!beforeQuote.endsWith("=")) return undefined;
+  return /[^\s=/]+$/.exec(beforeQuote.slice(0, -1).trimEnd())?.[0];
 }
 
 function inRange(v: number): boolean {
@@ -479,8 +582,13 @@ function headerOf(entry: yauzl.Entry, offset: number): Header {
   };
 }
 
-function zip32(value: number, what: string): void {
-  if (value > MAX_ZIP32) throw new MoveCopyError("zip64", `${what} needs zip64`);
+interface WriterCeilings {
+  /** The copy's total size in bytes. */
+  outputBytes: number;
+  /** The largest offset or size written. */
+  zip32Bytes: number;
+  /** The most entries written. */
+  zip32Entries: number;
 }
 
 /** Writes the copy's entries one after another, then its directory and end record. */
@@ -488,12 +596,27 @@ class ZipWriter {
   private readonly handle: FileHandle;
   private position = 0;
   private readonly records: Buffer[] = [];
+  private readonly ceilings: WriterCeilings;
 
-  constructor(handle: FileHandle) {
+  constructor(handle: FileHandle, ceilings: WriterCeilings) {
     this.handle = handle;
+    this.ceilings = ceilings;
   }
 
+  private zip32(value: number, what: string): void {
+    if (value > this.ceilings.zip32Bytes) throw new MoveCopyError("zip64", `${what} needs zip64`);
+  }
+
+  /**
+   * Appends buf, refusing it first when the copy would pass its size
+   * ceiling. Copied entries never add up to more than the input (their
+   * stored bytes do not overlap), so only the rewritten model part can take
+   * the copy past it: that is a refusal of the build, as its other limits are.
+   */
   private async put(buf: Buffer): Promise<void> {
+    if (this.position + buf.length > this.ceilings.outputBytes) {
+      throw new MoveCopyError("build", `the copy would be over ${this.ceilings.outputBytes} bytes`);
+    }
     let done = 0;
     while (done < buf.length) {
       const { bytesWritten } = await this.handle.write(
@@ -502,6 +625,7 @@ class ZipWriter {
         buf.length - done,
         this.position + done,
       );
+      if (bytesWritten === 0) throw new Error("a write to the copy wrote nothing");
       done += bytesWritten;
     }
     this.position += buf.length;
@@ -510,9 +634,9 @@ class ZipWriter {
   /** An entry copied as the bytes the archive stores: exactly compressedSize of them. */
   async copied(zip: yauzl.ZipFile, entry: yauzl.Entry): Promise<void> {
     const header = headerOf(entry, this.position);
-    zip32(header.offset, "an entry's offset");
-    zip32(header.compressedSize, "an entry's size");
-    zip32(header.uncompressedSize, "an entry's size");
+    this.zip32(header.offset, "an entry's offset");
+    this.zip32(header.compressedSize, "an entry's size");
+    this.zip32(header.uncompressedSize, "an entry's size");
     await this.put(localHeader(header));
     let copied = 0;
     for await (const chunk of chunksOf(zip, entry, { decodeFileData: false })) {
@@ -530,7 +654,7 @@ class ZipWriter {
    */
   async rewritten(entry: yauzl.Entry, text: AsyncIterable<Buffer>): Promise<void> {
     const header = headerOf(entry, this.position);
-    zip32(header.offset, "an entry's offset");
+    this.zip32(header.offset, "an entry's offset");
     header.method = 8;
     // Deflate needs version 2.0 to extract.
     header.versionNeeded = Math.max(header.versionNeeded, 20);
@@ -557,8 +681,8 @@ class ZipWriter {
     header.crc = crc;
     header.compressedSize = this.position - start;
     header.uncompressedSize = size;
-    zip32(header.compressedSize, "the model part's size");
-    zip32(header.uncompressedSize, "the model part's size");
+    this.zip32(header.compressedSize, "the model part's size");
+    this.zip32(header.uncompressedSize, "the model part's size");
     const sizes = Buffer.alloc(12);
     sizes.writeUInt32LE(header.crc, 0);
     sizes.writeUInt32LE(header.compressedSize, 4);
@@ -571,11 +695,11 @@ class ZipWriter {
   /** The central directory and the end record, with no comment. */
   async finish(): Promise<void> {
     const offset = this.position;
-    zip32(offset, "the directory's offset");
+    this.zip32(offset, "the directory's offset");
     for (const record of this.records) await this.put(record);
     const size = this.position - offset;
-    zip32(size, "the directory's size");
-    if (this.records.length > MAX_ZIP32_ENTRIES) {
+    this.zip32(size, "the directory's size");
+    if (this.records.length > this.ceilings.zip32Entries) {
       throw new MoveCopyError("zip64", `${this.records.length} entries need zip64`);
     }
     const end = Buffer.alloc(END_RECORD_BYTES);
