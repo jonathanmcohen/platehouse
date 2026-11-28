@@ -30,7 +30,7 @@ import {
   unavailableOr,
 } from "./archive.js";
 import { Damaged } from "./errors.js";
-import { PLATE_MESH_LIMITS, transformOf } from "./plate-mesh.js";
+import { PLATE_MESH_LIMITS, transformOf, transformTokens } from "./plate-mesh.js";
 import { attrSpan, attrs, type Tag, TagScanner } from "./xml-scan.js";
 
 const MODEL = "3D/3dmodel.model";
@@ -484,7 +484,9 @@ export class ItemShifter {
     if (attributeNameBefore(tag.raw, span.start) !== "transform") {
       throw new MoveCopyError("build", `build item ${index}'s transform has a namespace prefix`);
     }
-    const tokens = value.trim().split(/\s+/);
+    // transformOf has parsed it, so the tokens are there.
+    const tokens = transformTokens(value);
+    if (tokens === null) throw new Error("transformOf and transformTokens disagree");
     tokens[9] = x.toFixed(6);
     tokens[10] = y.toFixed(6);
     return original.slice(0, 1 + span.start) + tokens.join(" ") + original.slice(1 + span.end);

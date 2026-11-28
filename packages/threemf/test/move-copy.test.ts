@@ -513,6 +513,18 @@ describe("writeMovedCopy refuses", () => {
     expect(await refusal(input, { items: [0], dx: 1, dy: 1 })).toBe("build");
   });
 
+  it.each([
+    ["a hexadecimal number", "1 0 0 0 1 0 0 0 1 0x10 0 0"],
+    ["a binary number", "1 0 0 0 1 0 0 0 1 0b1 0 0"],
+    ["a no-break space between numbers", "1 0 0 0 1 0 0 0 1\u00a010 0 0"],
+    ["a byte order mark between numbers", "1 0 0 0 1 0 0 0 1\ufeff10 0 0"],
+  ])("a moved item whose transform has %s, as build", async (_name, transform) => {
+    const input = handZip(
+      handModel(`<build><item objectid="1" transform="${transform}"/></build>`),
+    );
+    expect(await refusal(input, { items: [0], dx: 1, dy: 1 })).toBe("build");
+  });
+
   it("a file with no model part, as build", async () => {
     const input = writeTmp(
       buildZip([{ name: "Metadata/model_settings.config", data: "<config/>" }]),

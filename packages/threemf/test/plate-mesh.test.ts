@@ -17,6 +17,7 @@ import {
   readPlateFootprint,
   readPlateMesh,
 } from "../src/index.js";
+import { transformOf } from "../src/plate-mesh.js";
 import { buildZip, writeTmp, type ZipEntry } from "./support/fixture-builder.js";
 import {
   boxMesh,
@@ -1424,5 +1425,40 @@ describe("readPlateFootprint refuses a plate it cannot read whole", () => {
     );
     expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
     expect(await footprintProblem(path)).toBe("no_mesh");
+  });
+});
+
+describe("a transform's text, read the way Orca reads it", () => {
+  const twelve = (tokens: string[]) => tokens.join(" ");
+  const base = ["1", "0", "0", "0", "1", "0", "0", "0", "1", "10", "20", "0"];
+
+  it("parses decimal numbers with signs, a leading or trailing dot and an exponent", () => {
+    expect(
+      transformOf(
+        twelve(["+1", "0.", ".5", "-0", "1e0", "0", "0", "0", "1E+1", "1", "2", "3.5e-1"]),
+      ),
+    ).toEqual([1, 0, 0.5, -0, 1, 0, 0, 0, 10, 1, 2, 0.35]);
+  });
+
+  it("allows ASCII spaces, tabs and line breaks around and between the numbers", () => {
+    expect(transformOf(` \t${base.join("\r\n")}\n `)).toEqual(base.map(Number));
+  });
+
+  it.each([
+    ["0x10", "0x10"],
+    ["0b1", "0b1"],
+    ["0o7", "0o7"],
+    ["Infinity", "Infinity"],
+    ["a lone sign", "+"],
+    ["a lone dot", "."],
+  ])("refuses %s", (_name, token) => {
+    expect(transformOf(twelve([token, ...base.slice(1)]))).toBeNull();
+  });
+
+  it("refuses numbers separated by a no-break space or a byte order mark", () => {
+    expect(transformOf(base.join("\u00a0"))).toBeNull();
+    expect(transformOf(base.join("\ufeff"))).toBeNull();
+    expect(transformOf(`\u00a0${base.join(" ")}`)).toBeNull();
+    expect(transformOf(`${base.join(" ")}\ufeff`)).toBeNull();
   });
 });

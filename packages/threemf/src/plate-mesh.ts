@@ -513,14 +513,29 @@ function finiteTransform(t: Transform): boolean {
   return t.every((n) => Number.isFinite(Math.fround(n)));
 }
 
+/** A plain decimal number: what strtod reads, less hex, infinity and nan. */
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+/**
+ * The 12 tokens of a transform's text, split on ASCII white space only (space,
+ * tab, CR, LF; not JS's \s, which has the no-break space and U+FEFF), each a
+ * plain decimal number, or null. The reader and the move writer both take
+ * their tokens from here, so they cannot disagree about where one ends.
+ */
+export function transformTokens(v: string): string[] | null {
+  const parts = v.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "").split(/[ \t\r\n]+/);
+  if (parts.length !== 12 || !parts.every((p) => DECIMAL.test(p))) return null;
+  return parts;
+}
+
 /**
  * A transform attribute: identity when absent, null when it is not 12
  * numbers each finite as a float32.
  */
 export function transformOf(v: string | undefined): Transform | null {
   if (v === undefined) return IDENTITY;
-  const parts = v.trim().split(/\s+/);
-  if (parts.length !== 12) return null;
+  const parts = transformTokens(v);
+  if (parts === null) return null;
   const out = parts.map(Number);
   return finiteTransform(out) ? out : null;
 }
