@@ -2081,3 +2081,153 @@ describe("the time-left rate query", () => {
     expect(plan).toContain("estimates_rate");
   });
 });
+
+// 0.1.1 refused plates that were too big for the bed. The slicer can move a
+// plate onto the bed now, so after the upgrade those estimates are sliced
+// again once (#489). Each test uploads a file of its own bytes (a nonce) and
+// looks only at its own plates. The first test leaves no -50 failure behind;
+// "runs only once" does, on purpose, and a later test's reset flag would
+// queue it again, so the first test stays first (and counts only its own
+// plate's calls).
+describe("plates refused as too big in 0.1.1", () => {
+  const tooBig = (
+    code: number,
+  ): { kind: "failed"; code: number; reason: "bed_too_small"; detail: string } => ({
+    kind: "failed",
+    code,
+    reason: "bed_too_small",
+    detail: "objects outside the bed",
+  });
+
+  /** Uploads a one-plate file whose slice the stub refuses with -50 bed_too_small. */
+  async function refusedAsTooBig() {
+    stub.onSlice(() => tooBig(-50));
+    const uploaded = await upload({ plates: 1, nonce: randomUUID() });
+    const id = plateId(uploaded.plates, 1);
+    await until(
+      () => platehouseRows(id),
+      (rows) => rows[0]?.status === "failed",
+    );
+    return { ...uploaded, id };
+  }
+
+  beforeEach(async () => {
+    await sql`update settings set bed_too_small_requeued = false`.execute(env.db);
+  });
+
+  test("queues a -50 bed_too_small estimate again, and leaves the rest alone", async () => {
+    stub.onSlice((call) => {
+      switch (call.plate) {
+        case 1:
+          return tooBig(-50);
+        case 2:
+          return tooBig(-52);
+        case 3:
+          return tooBig(-102);
+        case 4:
+          return { kind: "failed", code: -62, reason: "filament_temperature", detail: "too hot" };
+        default:
+          return { kind: "failed", code: -50, reason: "slicer_error", detail: "slicer error" };
+      }
+    });
+    const { plates } = await upload({ plates: 5, nonce: randomUUID() });
+    await drain();
+    const before = await Promise.all(
+      [1, 2, 3, 4, 5].map(async (n) => platehouseRows(plateId(plates, n))),
+    );
+    for (const rows of before)
+      expect(rows).toEqual([expect.objectContaining({ status: "failed" })]);
+    await sql`update settings set bed_too_small_requeued = false`.execute(env.db);
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    const calls = stub.calls.length;
+    const logged = logs.length;
+
+    await estimates.pollOrca();
+    await drain();
+
+    expect(await platehouseRows(plateId(plates, 1))).toEqual([
+      expect.objectContaining({ status: "ok", movedToBed: true }),
+    ]);
+    for (const n of [2, 3, 4, 5]) {
+      expect(await platehouseRows(plateId(plates, n))).toEqual(before[n - 1]);
+    }
+    expect(stub.calls.slice(calls)).toEqual([expect.objectContaining({ plate: 1, move: true })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+    expect(logs.slice(logged)).toContain(
+      "queued 1 estimate(s) again that the slicer had refused as too big for the bed",
+    );
+  });
+
+  test("runs only once", async () => {
+    const first = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(first.id)).toEqual([expect.objectContaining({ status: "ok" })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+
+    const second = await refusedAsTooBig();
+    const calls = stub.calls.length;
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(second.id)).toEqual([
+      expect.objectContaining({ status: "failed" }),
+    ]);
+    expect(stub.calls.length).toBe(calls);
+  });
+
+  test("runs again after a start whose queueing threw", async () => {
+    const refused = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    await sql`create function ph_test_refuse_pending() returns trigger language plpgsql as $$ begin raise exception 'synthetic: queueing failed'; end $$`.execute(
+      env.db,
+    );
+    await sql`create trigger ph_test_refuse_pending before insert or update on estimates for each row when (new.status = 'pending') execute function ph_test_refuse_pending()`.execute(
+      env.db,
+    );
+    try {
+      await expect(estimates.pollOrca()).rejects.toThrow();
+      expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(false);
+    } finally {
+      await sql`drop trigger if exists ph_test_refuse_pending on estimates`.execute(env.db);
+      await sql`drop function if exists ph_test_refuse_pending()`.execute(env.db);
+    }
+
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(refused.id)).toEqual([expect.objectContaining({ status: "ok" })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+  });
+
+  test("waits while the sandbox is off", async () => {
+    const refused = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    stub.setSandbox({ state: "off", reason: "check_failed", detail: "x", allowUnsandboxed: true });
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(refused.id)).toEqual([
+      expect.objectContaining({ status: "failed" }),
+    ]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(false);
+
+    stub.setSandbox({ state: "on", reason: null, detail: null, allowUnsandboxed: false });
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(refused.id)).toEqual([expect.objectContaining({ status: "ok" })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+  });
+
+  test("skips a plate whose model is in the trash", async () => {
+    const refused = await refusedAsTooBig();
+    expect(await env.repos.models.trash(refused.modelId)).toBe(true);
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    const calls = stub.calls.length;
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(refused.id)).toEqual([
+      expect.objectContaining({ status: "failed" }),
+    ]);
+    expect(stub.calls.length).toBe(calls);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+  });
+});

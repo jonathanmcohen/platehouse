@@ -1386,6 +1386,44 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
       log(`queued ${queued} estimate(s) again that a sandbox that was off had failed`);
   }
 
+  /**
+   * Queues again, once, the estimates the slicer refused as too big for the
+   * bed (-50 bed_too_small). 0.1.1 refused them before plates could be moved
+   * onto the bed, and they are stored for the same OrcaSlicer version, so
+   * nothing else would slice them again. The poll calls it only when the
+   * sandbox is on. The settings flag is set after every one is queued, so a
+   * throw leaves it unset and the next poll tries again. Like the sandbox
+   * requeue it takes only plates retryEstimate can still queue, but with no
+   * limit, because it runs once.
+   */
+  async function requeueBedTooSmallOnce(orca: string): Promise<void> {
+    const { myPrinters, bedTooSmallRequeued } = await repos.settings.get();
+    if (bedTooSmallRequeued) return;
+    const failed = await db
+      .selectFrom("estimates")
+      .innerJoin("plates", "plates.id", "estimates.plateId")
+      .innerJoin("files", "files.id", "plates.fileId")
+      .innerJoin("models", "models.id", "files.modelId")
+      .select("estimates.id")
+      .where("estimates.source", "=", "platehouse")
+      .where("estimates.status", "=", "failed")
+      .where("estimates.failureReason", "=", "bed_too_small")
+      .where("estimates.failureCode", "=", -50)
+      .where("estimates.printerId", "in", myPrinters)
+      .where("estimates.slicerVersion", "=", orca)
+      .where("models.trashedAt", "is", null)
+      .where("models.purgeStartedAt", "is", null)
+      .orderBy("estimates.createdAt")
+      .orderBy("estimates.id")
+      .execute();
+    let queued = 0;
+    for (const row of failed) {
+      if (await retryEstimate(row.id, SLICE_PRIORITY.library)) queued += 1;
+    }
+    await repos.settings.update({ bedTooSmallRequeued: true });
+    log(`queued ${queued} estimate(s) again that the slicer had refused as too big for the bed`);
+  }
+
   /** The estimate ids that have a slice job queued, waiting for a retry, or running now. */
   async function estimatesWithLiveJob(): Promise<Set<string>> {
     const { rows } = await sql<{ id: string }>`
@@ -1450,6 +1488,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
     if (sandbox.state === "on" || (sandbox.state === "off" && sandbox.allowUnsandboxed)) {
       await requeueSandboxOffFailures(orca);
     }
+    if (sandbox.state === "on") await requeueBedTooSmallOnce(orca);
     await reestimateAll(changed ? "orca" : "poll");
     return { orca, changed };
   }
