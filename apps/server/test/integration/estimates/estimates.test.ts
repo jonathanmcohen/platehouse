@@ -2179,6 +2179,7 @@ describe("plates refused as too big in 0.1.1", () => {
     expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
 
     const second = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
     await estimates.pollOrca();
     await drain();
     expect(await platehouseRows(second.id)).toEqual([
