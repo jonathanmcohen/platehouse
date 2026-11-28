@@ -111,6 +111,8 @@ export interface Numbers {
 export interface PlatehouseNumbers extends Numbers {
   state: "current" | "estimating" | "stale";
   staleFor?: string;
+  /** True when the slicer moved the plate onto the bed to estimate it; the file is unchanged. */
+  movedToBed: boolean;
 }
 
 export interface PlateFailure {
