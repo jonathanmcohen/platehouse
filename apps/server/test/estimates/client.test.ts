@@ -96,7 +96,12 @@ describe("slicer client", () => {
       timeSeconds: 1200,
       filamentProfiles: ["Bambu PLA Basic @BBL P1S", "Generic PETG @BBL P1S"],
     });
-    expect(stub.calls.at(-1)).toEqual({ printer: P1S, plate: 2, bytes: file.length });
+    expect(stub.calls.at(-1)).toEqual({
+      printer: P1S,
+      plate: 2,
+      bytes: file.length,
+      move: true,
+    });
   });
 
   test("a slot with no preset for the printer comes back null", async () => {

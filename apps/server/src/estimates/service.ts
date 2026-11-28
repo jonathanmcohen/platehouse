@@ -1013,6 +1013,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         failureCode: failure.code,
         failureReason: failure.reason,
         failureDetail: failure.detail.slice(0, DETAIL_CHARS),
+        movedToBed: false,
         finishedAt: sql`now()`,
       })
       .where("id", "=", estimateId)
@@ -1063,6 +1064,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
           failureCode: null,
           failureReason: null,
           failureDetail: null,
+          movedToBed: result.moved === true,
           finishedAt: sql`now()`,
         })
         .where("id", "=", estimate.id)

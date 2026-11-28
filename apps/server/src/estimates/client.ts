@@ -358,7 +358,11 @@ export function createSlicerClient(opts: SlicerClientOptions): SlicerClient {
           `Plate ${plate} is outside the 1 to ${LIMITS.maxPlate} plates this server can estimate.`,
         );
       }
-      const query = new URLSearchParams({ printer: printerId, plate: String(plate) });
+      const query = new URLSearchParams({
+        printer: printerId,
+        plate: String(plate),
+        move: "1",
+      });
       const answer = await send(
         base,
         "POST",

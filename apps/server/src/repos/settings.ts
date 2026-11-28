@@ -19,11 +19,15 @@ export interface Settings {
   printersVersion: number;
   lastOrcaVersion: string | null;
   bucketVersioning: BucketVersioning;
+  /** Whether the once-only requeue of plates refused as too big has run. */
+  bedTooSmallRequeued: boolean;
   updatedAt: Date;
 }
 
 /** The default printer and My printers change only through savePrinters. */
-export type SettingsPatch = Partial<Pick<Settings, "lastOrcaVersion" | "bucketVersioning">>;
+export type SettingsPatch = Partial<
+  Pick<Settings, "lastOrcaVersion" | "bucketVersioning" | "bedTooSmallRequeued">
+>;
 
 /** A whole new My printers list and its default. */
 export interface PrintersPatch {
@@ -56,6 +60,7 @@ const COLUMNS = [
   "printersVersion",
   "lastOrcaVersion",
   "bucketVersioning",
+  "bedTooSmallRequeued",
   "updatedAt",
 ] as const;
 

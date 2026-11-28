@@ -186,6 +186,8 @@ export interface EstimatesTable {
    */
   startedAt: ColumnType<Date | null, Date | null | undefined, Date | null>;
   finishedAt: Date | null;
+  /** True when the slicer sliced a copy moved onto the printer's bed (0018). */
+  movedToBed: Generated<boolean>;
 }
 
 export interface EstimateFilamentsTable {
@@ -212,6 +214,8 @@ export interface SettingsTable {
   bucketVersioning: Generated<BucketVersioning>;
   /** Bumped by every write to My printers or the default (0007). */
   printersVersion: Generated<number>;
+  /** Set once the upgrade has queued the plates refused as too big again (0018). */
+  bedTooSmallRequeued: Generated<boolean>;
   updatedAt: UpdatedAt;
 }
 

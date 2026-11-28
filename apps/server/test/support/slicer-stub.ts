@@ -70,6 +70,8 @@ export interface StubCall {
   printer: string;
   plate: number;
   bytes: number;
+  /** The request carried move=1. */
+  move: boolean;
 }
 
 /**
@@ -101,7 +103,7 @@ function sandboxOffBody(answer: SandboxOffAnswer): SandboxOffBody {
 /** What the stub does with one slice request. */
 export type StubOutcome =
   /** 200 ok with numbers; time and weight default from the plate number. */
-  | { kind: "ok"; timeSeconds?: number; weightGrams?: number }
+  | { kind: "ok"; timeSeconds?: number; weightGrams?: number; moved?: true }
   /** 200 failed with a contract reason. */
   | { kind: "failed"; code: number | null; reason: Reason; detail: string }
   /** 409 busy, before the body is read, connection closed. */
@@ -369,7 +371,12 @@ export async function startSlicerStub(
       );
     }
     const length = Number(req.headers["content-length"] ?? "0");
-    const call: StubCall = { printer: query.data.printer, plate: query.data.plate, bytes: length };
+    const call: StubCall = {
+      printer: query.data.printer,
+      plate: query.data.plate,
+      bytes: length,
+      move: query.data.move === "1",
+    };
     calls.push(call);
     const outcome = decide(call, calls.length);
     if (outcome.kind === "busy") {
@@ -447,6 +454,7 @@ export async function startSlicerStub(
         filaments: sliced,
         wallMs: 5,
         peakRssBytes: 1_000_000,
+        ...(outcome.moved ? { moved: true } : {}),
       }),
     );
   }
