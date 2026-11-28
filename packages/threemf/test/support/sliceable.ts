@@ -58,6 +58,8 @@ export interface SliceableOptions {
   height?: number;
   /** Bed position in mm of the first object's centre on each plate (measured from the plate's own corner). Default: the usual grid layout. */
   at?: { x: number; y: number };
+  /** Every object of every plate placed by hand instead of one cube per filament: the bed position in mm of each cube's centre (from the plate's own corner) and the filament slot it prints with (default: its position in the list, plus one). Replaces `at` and the grid; `filaments` stays the number of filament slots the project has. */
+  cubes?: { x: number; y: number; filament?: number }[];
   /** List no object on any plate in model_settings.config, so each plate's object count reads 0 (as when the plate list comes from thumbnails). */
   noInstances?: boolean;
   /** Extra field bytes for the first entry's central record, to build a crafted directory. */
@@ -142,10 +144,29 @@ export function sliceableEntries(opts: SliceableOptions): Map<string, string> {
       throw new RangeError(`footprints must be positive numbers, not ${size}`);
     }
   }
+  if (opts.cubes) {
+    if (opts.cubes.length === 0) throw new RangeError("cubes must list at least one cube");
+    for (const [k, c] of opts.cubes.entries()) {
+      const slot = c.filament ?? k + 1;
+      if (!Number.isInteger(slot) || slot < 1 || slot > filaments) {
+        throw new RangeError(`cube ${k + 1}'s filament must be 1 to ${filaments}, not ${slot}`);
+      }
+    }
+  }
   const placed: Placed[] = [];
   for (let p = 0; p < plates; p++) {
     const origin = plateOrigin(p, plates);
-    for (let f = 0; f < filaments; f++) {
+    for (const [k, c] of (opts.cubes ?? []).entries()) {
+      const filament = c.filament ?? k + 1;
+      placed.push({
+        id: placed.length + 1,
+        plate: p + 1,
+        filament,
+        x: origin.x + c.x - sizeOf(filament) / 2,
+        y: origin.y + c.y - sizeOf(filament) / 2,
+      });
+    }
+    for (let f = 0; f < (opts.cubes ? 0 : filaments); f++) {
       placed.push({
         id: placed.length + 1,
         plate: p + 1,

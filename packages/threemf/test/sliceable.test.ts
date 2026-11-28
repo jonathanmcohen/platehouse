@@ -147,6 +147,68 @@ describe("buildSliceable", () => {
     ]);
   });
 
+  test("cubes places every object by hand, several to a filament, on every plate", () => {
+    const entries = sliceableEntries({
+      plates: 2,
+      filaments: 1,
+      cubeSize: 20,
+      cubes: [
+        { x: 200, y: 128, filament: 1 },
+        { x: 60, y: 128, filament: 1 },
+      ],
+    });
+    const model = entries.get("3D/3dmodel.model") ?? "";
+    const items = [
+      ...model.matchAll(/<item objectid="(\d+)" transform="1 0 0 0 1 0 0 0 1 (\S+) (\S+) 0"/g),
+    ];
+    // Two plates of two cubes. A plate's origin is its own corner, plate 2's x being 1.2 beds along.
+    expect(items.map((m) => [Number(m[1]), Number(m[2]), Number(m[3])])).toEqual([
+      [1, 190, 118],
+      [2, 50, 118],
+      [3, 307.2 + 190, 118],
+      [4, 307.2 + 50, 118],
+    ]);
+    const settings = entries.get("Metadata/model_settings.config") ?? "";
+    expect([...settings.matchAll(/key="extruder" value="(\d+)"/g)].map((m) => m[1])).toEqual([
+      "1",
+      "1",
+      "1",
+      "1",
+    ]);
+    expect(JSON.parse(entries.get("Metadata/project_settings.config") ?? "").filament_type).toEqual(
+      ["PLA"],
+    );
+  });
+
+  test("a cube's filament defaults to its own position, and may be set", () => {
+    const extruders = (cubes: { x: number; y: number; filament?: number }[]) => {
+      const settings =
+        sliceableEntries({ plates: 1, filaments: 2, cubes }).get(
+          "Metadata/model_settings.config",
+        ) ?? "";
+      return [...settings.matchAll(/key="extruder" value="(\d+)"/g)].map((m) => m[1]);
+    };
+    expect(
+      extruders([
+        { x: 60, y: 60 },
+        { x: 120, y: 60 },
+      ]),
+    ).toEqual(["1", "2"]);
+    expect(
+      extruders([
+        { x: 60, y: 60, filament: 2 },
+        { x: 120, y: 60, filament: 2 },
+      ]),
+    ).toEqual(["2", "2"]);
+  });
+
+  test("cubes that name a filament the project does not have, or no cube, are refused", () => {
+    expect(() =>
+      buildSliceable({ plates: 1, filaments: 1, cubes: [{ x: 60, y: 60, filament: 2 }] }),
+    ).toThrow(/filament/);
+    expect(() => buildSliceable({ plates: 1, filaments: 1, cubes: [] })).toThrow(/cubes/);
+  });
+
   test("footprints sizes each filament's object on its own, and the default is unchanged", () => {
     const sizes = (o: object) => {
       const model =
