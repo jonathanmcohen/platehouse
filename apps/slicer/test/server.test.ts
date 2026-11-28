@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { type ClientRequest, request } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { LIMITS, slicerContract } from "@platehouse/slicer-contract";
 import { buildSliceable } from "@platehouse/threemf/test/sliceable";
 import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
@@ -42,6 +42,7 @@ import { profileTree, put, TREE_PRINTERS } from "./support/profiles.js";
 import {
   fakeChoom,
   fakeLandrun,
+  fakeMoveWorker,
   fakeOrca,
   fakePrlimit,
   fakeStepWorker,
@@ -163,6 +164,7 @@ function setup(
     prlimitBin: prlimit.bin,
     sandboxProbe,
     stepWorker: fakeStepWorker(stubs, { kind: "ok", content: "glTF" }),
+    moveWorker: fakeMoveWorker(stubs, { kind: "moved" }),
     slicePlateSeconds: 120,
     sliceTimeoutSeconds: 30,
     scadTimeoutSeconds: 30,
@@ -281,6 +283,8 @@ describe("configuration", () => {
     expect(c.port).toBe(8080);
     expect(c.workDir).toBe("/work");
     expect(c.orcaVersion).toBe("2.5.0");
+    expect(basename(c.moveWorker)).toBe("move.js");
+    expect(dirname(c.moveWorker)).toBe(dirname(c.stepWorker));
     expect(
       loadConfig({ ...VERSIONS, SLICE_PLATE_SECONDS: "200" }, "/opt/node/bin/node")
         .sliceTimeoutSeconds,

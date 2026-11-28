@@ -503,3 +503,96 @@ writeFileSync(process.argv[3], "glTF");
   writeFileSync(file, body);
   return file;
 }
+
+/**
+ * A fake move worker module: node worker.mjs <input> <outDir> <plate>
+ * <bedJson>. When `log` is given it appends the arguments as one JSON line.
+ * "moved" copies the input to moved.3mf and writes a moved result; "notMoved"
+ * writes a not-moved result for `why`. "copyLink", "copyFifo" and
+ * "copyFolder" leave moved.3mf as a link to `target`, a FIFO or a folder, and
+ * "noCopy" leaves none, as code inside the worker could. "resultLink" leaves
+ * result.json as a link to `target`; "bigResult" writes 65,537 bytes and
+ * "badResult" a result that is not one. "crash" writes "boom" to stderr and
+ * exits 1; "sleep" writes its pid to `pidFile` and waits for a kill.
+ */
+export function fakeMoveWorker(
+  dir: string,
+  mode:
+    | { kind: "moved"; log?: string }
+    | { kind: "notMoved"; why: string; log?: string }
+    | { kind: "copyLink"; target: string }
+    | { kind: "copyFifo" }
+    | { kind: "copyFolder" }
+    | { kind: "noCopy" }
+    | { kind: "resultLink"; target: string }
+    | { kind: "bigResult" }
+    | { kind: "badResult" }
+    | { kind: "crash" }
+    | { kind: "sleep"; pidFile: string },
+): string {
+  const file = join(dir, "move-worker.mjs");
+  const log = "log" in mode && mode.log ? mode.log : null;
+  const head = `import { appendFileSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+const [input, outDir] = process.argv.slice(2, 4);
+const copy = join(outDir, "moved.3mf");
+const result = join(outDir, "result.json");
+const MOVED = '{"moved":true,"dx":-130,"dy":-130}';
+${log ? `appendFileSync(${JSON.stringify(log)}, \`\${JSON.stringify(process.argv.slice(2))}\\n\`);\n` : ""}`;
+  let body: string;
+  switch (mode.kind) {
+    case "moved":
+      body = `copyFileSync(input, copy);
+writeFileSync(result, MOVED);
+`;
+      break;
+    case "notMoved":
+      body = `writeFileSync(result, ${JSON.stringify(JSON.stringify({ moved: false, why: mode.why }))});
+`;
+      break;
+    case "copyLink":
+      body = `symlinkSync(${JSON.stringify(mode.target)}, copy);
+writeFileSync(result, MOVED);
+`;
+      break;
+    case "copyFifo":
+      body = `execFileSync("mkfifo", [copy]);
+writeFileSync(result, MOVED);
+`;
+      break;
+    case "copyFolder":
+      body = `mkdirSync(copy);
+writeFileSync(result, MOVED);
+`;
+      break;
+    case "noCopy":
+      body = `writeFileSync(result, MOVED);
+`;
+      break;
+    case "resultLink":
+      body = `symlinkSync(${JSON.stringify(mode.target)}, result);
+`;
+      break;
+    case "bigResult":
+      body = `writeFileSync(result, Buffer.alloc(65537, 32));
+`;
+      break;
+    case "badResult":
+      body = `writeFileSync(result, '{"moved":"yes"}');
+`;
+      break;
+    case "crash":
+      body = `process.stderr.write("boom\\n");
+process.exit(1);
+`;
+      break;
+    case "sleep":
+      body = `writeFileSync(${JSON.stringify(mode.pidFile)}, String(process.pid));
+await new Promise((r) => setTimeout(r, 60000));
+`;
+      break;
+  }
+  writeFileSync(file, head + body);
+  return file;
+}

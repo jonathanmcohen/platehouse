@@ -128,6 +128,8 @@ export interface SlicerConfig {
   sandboxProbe: string;
   /** The STEP worker module, run with this Node (normally dist/src/step.js). */
   stepWorker: string;
+  /** The move worker module, run with this Node (normally dist/src/move.js). */
+  moveWorker: string;
   /** This Node's folder (bin/node inside it), which the STEP worker's sandbox may run code from. */
   nodeDir: string;
   /** The built app, which the STEP worker's sandbox may read (step.js, occt-import-js). */
@@ -243,6 +245,10 @@ const envSchema = z.object({
     .string()
     .min(1)
     .default(fileURLToPath(new URL("./step.js", import.meta.url))),
+  MOVE_WORKER: z
+    .string()
+    .min(1)
+    .default(fileURLToPath(new URL("./move.js", import.meta.url))),
   SLICE_PLATE_SECONDS: seconds("SLICE_PLATE_SECONDS").default(120),
   SLICE_TIMEOUT_SECONDS: seconds("SLICE_TIMEOUT_SECONDS").optional(),
   SCAD_TIMEOUT_SECONDS: seconds("SCAD_TIMEOUT_SECONDS").default(120),
@@ -392,6 +398,7 @@ export function loadConfig(
     prlimitBin: e.PRLIMIT_BIN,
     sandboxProbe: e.SANDBOX_PROBE,
     stepWorker: e.STEP_WORKER,
+    moveWorker: e.MOVE_WORKER,
     nodeDir,
     appDir: e.APP_DIR,
     slicePlateSeconds: e.SLICE_PLATE_SECONDS,
