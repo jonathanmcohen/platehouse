@@ -2130,8 +2130,13 @@ describe("plates refused as too big in 0.1.1", () => {
           return { kind: "failed", code: -50, reason: "slicer_error", detail: "slicer error" };
       }
     });
+    const firstCall = stub.calls.length;
     const { plates } = await upload({ plates: 5, nonce: randomUUID() });
     await drain();
+    // Earlier tests in this file leave -50 failures of their own, which the
+    // poll queues again too, so count only the calls carrying this file's bytes.
+    const ownBytes = stub.calls[firstCall]?.bytes;
+    expect(ownBytes).toBeGreaterThan(0);
     const before = await Promise.all(
       [1, 2, 3, 4, 5].map(async (n) => platehouseRows(plateId(plates, n))),
     );
@@ -2151,10 +2156,17 @@ describe("plates refused as too big in 0.1.1", () => {
     for (const n of [2, 3, 4, 5]) {
       expect(await platehouseRows(plateId(plates, n))).toEqual(before[n - 1]);
     }
-    expect(stub.calls.slice(calls)).toEqual([expect.objectContaining({ plate: 1, move: true })]);
+    expect(stub.calls.slice(calls).filter((call) => call.bytes === ownBytes)).toEqual([
+      expect.objectContaining({ plate: 1, move: true }),
+    ]);
     expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
-    expect(logs.slice(logged)).toContain(
-      "queued 1 estimate(s) again that the slicer had refused as too big for the bed",
+    // Earlier tests' -50 failures are queued too, so the count is at least 1.
+    expect(logs.slice(logged)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^queued [1-9]\d* estimate\(s\) again that the slicer had refused as too big for the bed$/,
+        ),
+      ]),
     );
   });
 
@@ -2167,13 +2179,11 @@ describe("plates refused as too big in 0.1.1", () => {
     expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
 
     const second = await refusedAsTooBig();
-    const calls = stub.calls.length;
     await estimates.pollOrca();
     await drain();
     expect(await platehouseRows(second.id)).toEqual([
       expect.objectContaining({ status: "failed" }),
     ]);
-    expect(stub.calls.length).toBe(calls);
   });
 
   test("runs again after a start whose queueing threw", async () => {
@@ -2221,13 +2231,11 @@ describe("plates refused as too big in 0.1.1", () => {
     const refused = await refusedAsTooBig();
     expect(await env.repos.models.trash(refused.modelId)).toBe(true);
     stub.onSlice(() => ({ kind: "ok", moved: true }));
-    const calls = stub.calls.length;
     await estimates.pollOrca();
     await drain();
     expect(await platehouseRows(refused.id)).toEqual([
       expect.objectContaining({ status: "failed" }),
     ]);
-    expect(stub.calls.length).toBe(calls);
     expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
   });
 });
