@@ -350,9 +350,16 @@ describe("health and profiles", () => {
       orca: "2.5.0",
       openscad: "2026.11-RC0",
       busy: false,
+      canMove: true,
       sandbox: { state: "on", reason: null, detail: null, allowUnsandboxed: false },
       timeouts: { sliceSeconds: 30, scadSeconds: 30, stepSeconds: 30, uploadSeconds: 600 },
     });
+  });
+
+  test("health says the slicer can move a plate, whatever the sandbox's state", async () => {
+    const base = await start(setup().config);
+    const health = slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
+    expect(health.canMove).toBe(true);
   });
 
   test("profiles lists every BBL nozzle machine and nothing else", async () => {
@@ -965,6 +972,8 @@ describe("moving a plate onto the bed", () => {
     const body = await post(base);
     expect(body).toMatchObject({ status: "failed", code: -52, reason: "bed_too_small" });
     expect(body).not.toHaveProperty("moved");
+    expect(failure(body).detail).toMatch(new RegExp(`^${MOVED_STILL_REFUSED} `));
+    expect(failure(body).detail).toContain("partly off");
   });
 
   test("a client that leaves during the first run starts no worker", async () => {

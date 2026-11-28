@@ -128,7 +128,7 @@ export interface SandboxPaths {
   /** The built app: the STEP worker's step.js and occt-import-js. */
   appDir: string;
   /**
-   * The one file the move worker reads (the job's orca/input.3mf). Set only
+   * The one file the move worker reads (the job's move-input.3mf). Set only
    * for "move", whose `dir` is then the job's move folder; no other program
    * reads a single file.
    */

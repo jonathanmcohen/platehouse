@@ -84,6 +84,7 @@ import {
 } from "./move.js";
 import {
   bedTooSmall,
+  cut,
   isCleanOffBed,
   ORCA_FOLDER,
   orcaArgs,
@@ -1148,6 +1149,13 @@ export function createSlicer(config: SlicerConfig): Slicer {
             });
             run = second.run;
             if (second.result.status === "ok") return { ...second.result, moved: true };
+            // A -52 says the plate is partly off the bed; say it was moved first.
+            if (second.result.status === "failed" && second.result.code === -52) {
+              return {
+                ...second.result,
+                detail: cut(`${MOVED_STILL_REFUSED} ${second.result.detail}`),
+              };
+            }
             if (isCleanOffBed(second.result, second.run)) {
               return bedTooSmall(second.result, MOVED_STILL_REFUSED);
             }
@@ -1228,6 +1236,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
           orca: config.orcaVersion,
           openscad: config.openscadVersion,
           busy: holder !== null,
+          canMove: true,
           sandbox: withKernelCause(sandboxState(), url),
           timeouts: {
             sliceSeconds: config.sliceTimeoutSeconds,
