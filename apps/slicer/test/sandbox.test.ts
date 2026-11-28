@@ -751,29 +751,142 @@ describe("the STEP worker's sandbox", () => {
   });
 });
 
+// The move worker reads one untrusted 3MF and writes a moved copy into its
+// own folder. It may run code only from Node and the system libraries, read
+// the app and that one input file (not the job folder, not Orca's folder),
+// and write only <job>/move. Its file-size limit is the input plus 64 MiB, so
+// a copy cannot fill /work.
+const MOVE_INPUT = "/work/0b5f4c2e-6a7d-4d1b-9a3e-2b7c1d9e8f00/orca/input.3mf";
+
+describe("the move worker's sandbox", () => {
+  const moveDir = `${DIR}/move`;
+  const paths = { ...PATHS, dir: moveDir, input: MOVE_INPUT };
+  const command = ["/opt/node/bin/node", "/opt/platehouse/app/apps/slicer/dist/src/move.js"];
+  const rules = sandboxRules("move", paths);
+
+  test("its rules: Node to run, the app and the one input file to read, its own folder to write", () => {
+    expect(rules).toEqual({
+      rox: ["/opt/node", ...NODE_LIBS],
+      ro: ["/opt/platehouse/app", MOVE_INPUT],
+      rw: [moveDir],
+      env: {
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+        HOME: moveDir,
+        TMPDIR: moveDir,
+        LANG: "C.UTF-8",
+        OPENSSL_CONF: "",
+      },
+    });
+  });
+
+  test("without an input file it refuses to build rules", () => {
+    expect(() => sandboxRules("move", { ...PATHS, dir: moveDir })).toThrow(
+      "the move worker needs its input file",
+    );
+  });
+
+  test("landrun's arguments carry those rules, best effort, then the command after --", () => {
+    expect(landrunArgs({ rules, command })).toEqual([
+      "--best-effort",
+      "--ignore-missing",
+      "--rox",
+      ["/opt/node", ...NODE_LIBS].join(","),
+      "--ro",
+      `/opt/platehouse/app,${MOVE_INPUT}`,
+      "--rw",
+      moveDir,
+      "--env",
+      "PATH=/usr/local/bin:/usr/bin:/bin",
+      "--env",
+      `HOME=${moveDir}`,
+      "--env",
+      `TMPDIR=${moveDir}`,
+      "--env",
+      "LANG=C.UTF-8",
+      "--env",
+      "OPENSSL_CONF=",
+      "--",
+      ...command,
+    ]);
+  });
+
+  test("prlimit: CPU, 512 processes, files up to the input plus 64 MiB, no core file", () => {
+    expect(prlimitArgs("move", 120, 5 * 1024 * 1024 + 67_108_864)).toEqual([
+      "--cpu=540",
+      "--nproc=512",
+      "--fsize=72351744",
+      "--core=0",
+    ]);
+  });
+
+  test("prlimit refuses to run the move worker without a usable file-size limit", () => {
+    expect(() => prlimitArgs("move", 120)).toThrow();
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+      expect(() => prlimitArgs("move", 120, bad)).toThrow();
+    }
+  });
+
+  test("the other programs ignore the file-size argument", () => {
+    for (const program of ["openscad", "orca", "step"] as const) {
+      expect(prlimitArgs(program, 120, 1)).toEqual(prlimitArgs(program, 120));
+    }
+  });
+
+  test("prlimitCommand passes the file-size limit through", () => {
+    expect(
+      prlimitCommand({
+        program: "move",
+        timeoutSeconds: 120,
+        fileSizeBytes: 72351744,
+        landrun: { bin: "/usr/local/bin/landrun", rules },
+        command,
+      }),
+    ).toEqual([
+      "--cpu=540",
+      "--nproc=512",
+      "--fsize=72351744",
+      "--core=0",
+      "--",
+      "/usr/local/bin/landrun",
+      ...landrunArgs({ rules, command }),
+    ]);
+  });
+});
+
 describe("every program's sandbox", () => {
-  const PROGRAMS = ["openscad", "orca", "step"] as const;
+  const PROGRAMS = ["openscad", "orca", "step", "move"] as const;
+  /** The move worker has its own folder inside the job folder, and one input file. */
+  const pathsFor = (program: (typeof PROGRAMS)[number]) =>
+    program === "move" ? { ...PATHS, dir: `${DIR}/move`, input: MOVE_INPUT } : PATHS;
+  const folderFor = (program: (typeof PROGRAMS)[number]) => pathsFor(program).dir;
 
   test.each(PROGRAMS)("%s may write only its own job folder", (program) => {
-    expect(sandboxRules(program, PATHS).rw).toEqual([DIR]);
-    const args = landrunArgs({ rules: sandboxRules(program, PATHS), command: ["/x"] });
-    expect(values(split(args).flags, "--rw")).toEqual([DIR]);
+    expect(sandboxRules(program, pathsFor(program)).rw).toEqual([folderFor(program)]);
+    const args = landrunArgs({
+      rules: sandboxRules(program, pathsFor(program)),
+      command: ["/x"],
+    });
+    expect(values(split(args).flags, "--rw")).toEqual([folderFor(program)]);
     expect(args).not.toContain("--rwx");
   });
 
   // No landrun flag opens the network or lifts a restriction, so every TCP
   // bind and connect is refused (landrun restricts both unless told not to).
   test.each(PROGRAMS)("%s gets no network rule and no unrestricted mode", (program) => {
-    const { flags } = split(landrunArgs({ rules: sandboxRules(program, PATHS), command: ["/x"] }));
+    const { flags } = split(
+      landrunArgs({ rules: sandboxRules(program, pathsFor(program)), command: ["/x"] }),
+    );
     for (const f of flags) {
       expect(f).not.toMatch(/^--(connect-tcp|bind-tcp|unix|unrestricted-.*|ldd|add-exec)$/);
     }
   });
 
   test.each(PROGRAMS)("%s can read nothing under /work but its own folder", (program) => {
-    const r = sandboxRules(program, PATHS);
+    const r = sandboxRules(program, pathsFor(program));
+    // Under /work: the program's folder, and for the move worker its one input file.
+    const allowed = program === "move" ? [`${DIR}/move`, MOVE_INPUT] : [DIR];
     for (const p of [...r.rox, ...r.ro, ...r.rw]) {
-      expect(p === DIR || !p.startsWith("/work")).toBe(true);
+      expect(allowed.includes(p) || !p.startsWith("/work")).toBe(true);
       expect(p).not.toBe("/");
     }
   });

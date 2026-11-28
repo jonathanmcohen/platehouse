@@ -104,8 +104,11 @@ const READ_ONLY = [
   "/usr/lib/locale",
 ];
 
-/** The programs that run in the sandbox: a render, a slice and a STEP conversion. */
-export type SandboxedProgram = "openscad" | "orca" | "step";
+/**
+ * The programs that run in the sandbox: a render, a slice, a STEP conversion
+ * and the move worker, which reads one untrusted 3MF and writes a moved copy.
+ */
+export type SandboxedProgram = "openscad" | "orca" | "step" | "move";
 
 /** Where a program's files are: its job folder, and the image's folders. */
 export interface SandboxPaths {
@@ -124,6 +127,12 @@ export interface SandboxPaths {
   nodeDir: string;
   /** The built app: the STEP worker's step.js and occt-import-js. */
   appDir: string;
+  /**
+   * The one file the move worker reads (the job's orca/input.3mf). Set only
+   * for "move", whose `dir` is then the job's move folder; no other program
+   * reads a single file.
+   */
+  input?: string;
 }
 
 /** The server's settings every sandboxed run needs: the two wrappers and the image's folders. */
@@ -223,6 +232,24 @@ export function sandboxRules(program: SandboxedProgram, paths: SandboxPaths): Sa
           OPENSSL_CONF: "",
         },
       };
+    case "move": {
+      // The same Node and app as the STEP worker, but it reads one untrusted
+      // file: it gets that file alone, not the job folder or Orca's folder,
+      // and writes only its own folder (the job's move folder).
+      if (paths.input === undefined) throw new Error("the move worker needs its input file");
+      return {
+        rox: [paths.nodeDir, ...NODE_LIBS],
+        ro: [paths.appDir, paths.input],
+        rw: [dir],
+        env: {
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          HOME: dir,
+          TMPDIR: dir,
+          LANG: "C.UTF-8",
+          OPENSSL_CONF: "",
+        },
+      };
+    }
   }
 }
 
@@ -384,9 +411,14 @@ export const ORCA_FILE_SIZE_BYTES = 1024 * 1024 * 1024;
  * RLIMIT_CORE (core(5)) and still pipes the dump to the host's handler;
  * whether that handler stores it depends on the handler honouring the limit
  * it is passed (%c), which this code cannot check. Each value sets the soft
- * and the hard limit.
+ * and the hard limit. The move worker's file-size limit is the one its caller
+ * passes (the input's size plus 64 MiB), so a moved copy cannot fill /work.
  */
-export function prlimitArgs(program: SandboxedProgram, timeoutSeconds: number): string[] {
+export function prlimitArgs(
+  program: SandboxedProgram,
+  timeoutSeconds: number,
+  fileSizeBytes?: number,
+): string[] {
   const cpu = `--cpu=${timeoutSeconds * SLICER_CPUS + CPU_MARGIN_SECONDS}`;
   const nproc = `--nproc=${OPENSCAD_PROCESS_LIMIT}`;
   switch (program) {
@@ -402,6 +434,17 @@ export function prlimitArgs(program: SandboxedProgram, timeoutSeconds: number): 
       return [cpu, nproc, `--fsize=${ORCA_FILE_SIZE_BYTES}`, "--core=0"];
     case "step":
       return [cpu, nproc, `--fsize=${LIMITS.stepOutputBytes}`, "--core=0"];
+    case "move":
+      // The moved copy is the input's size plus a margin, so the caller
+      // passes that figure; without a usable one the run does not start.
+      if (
+        fileSizeBytes === undefined ||
+        !Number.isSafeInteger(fileSizeBytes) ||
+        fileSizeBytes <= 0
+      ) {
+        throw new Error("the move worker needs a file-size limit");
+      }
+      return [cpu, nproc, `--fsize=${fileSizeBytes}`, "--core=0"];
   }
 }
 
@@ -418,13 +461,15 @@ export function prlimitArgs(program: SandboxedProgram, timeoutSeconds: number): 
 export function prlimitCommand(opts: {
   program: SandboxedProgram;
   timeoutSeconds: number;
+  /** The move worker's file-size limit in bytes (the input's size plus its margin); other programs ignore it. */
+  fileSizeBytes?: number;
   outside?: string[];
   landrun: { bin: string; rules: SandboxRules; strict?: boolean } | null;
   command: string[];
 }): string[] {
   const { landrun, command } = opts;
   return [
-    ...prlimitArgs(opts.program, opts.timeoutSeconds),
+    ...prlimitArgs(opts.program, opts.timeoutSeconds, opts.fileSizeBytes),
     "--",
     ...(opts.outside ?? []),
     ...(landrun
