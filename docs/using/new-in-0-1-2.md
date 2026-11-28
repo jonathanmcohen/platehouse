@@ -11,7 +11,9 @@ including the fixes, is in the [changelog](../changelog.md).
 
 Upgrade the app and the slicer images together: an older slicer cannot move plates onto the bed.
 Plates refused as too big in 0.1.1 are tried once more after the upgrade, once the slicer reports
-its sandbox on.
+its sandbox on and has been upgraded to a version that can move plates. That retry covers the
+plates OrcaSlicer refused with code -50 on My printers, not every too-big plate; an older slicer
+simply delays it until it is upgraded.
 
 ## Changes
 

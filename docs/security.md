@@ -322,7 +322,9 @@ container, the slicer, which is locked down.
   - The STEP converter reads the slicer's own code, which holds the converter.
   - The plate mover reads the slicer's own code and the one file being sliced, and writes only its
     own folder; the slicer reads back only its short result, and hands the moved copy to
-    OrcaSlicer only when it is an ordinary file.
+    OrcaSlicer only when it is an ordinary file. Its file-size limit caps each file it writes,
+    not the total, so a mover compromised through a Node or zlib bug could fill `/work` until the
+    job is released, as OrcaSlicer's own per-file limit already allows.
 
   Each also runs with limits on CPU time, file size and processes, and OpenSCAD on memory too.
   When the container runs out of memory, the kernel stops the render, slice, conversion or plate move first,
