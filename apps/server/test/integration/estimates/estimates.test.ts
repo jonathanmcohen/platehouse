@@ -331,6 +331,33 @@ describe("estimates", () => {
     ]);
   });
 
+  test("a moved estimate shows movedToBed: true", async () => {
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    const moved = await upload({ plates: 1 });
+    await drain();
+    expect((await estimates.plateNumbers(plateId(moved.plates, 1))).platehouse).toMatchObject({
+      state: "current",
+      movedToBed: true,
+    });
+    stub.onSlice(() => ({ kind: "ok" }));
+    const plain = await upload({ plates: 1 });
+    await drain();
+    expect((await estimates.plateNumbers(plateId(plain.plates, 1))).platehouse).toMatchObject({
+      state: "current",
+      movedToBed: false,
+    });
+    const held = stub.hold();
+    try {
+      const waiting = await upload({ plates: 1 });
+      expect((await estimates.plateNumbers(plateId(waiting.plates, 1))).platehouse).toMatchObject({
+        state: "estimating",
+        movedToBed: false,
+      });
+    } finally {
+      held.release();
+    }
+  });
+
   test("file numbers for the selected printer suppress a Platehouse estimate", async () => {
     // Sliced in Bambu Studio for a P1S 0.4 (BBL C12), and P1S 0.4 is selected.
     const { plates } = await upload({ plates: 2, sliced: [1, 2], printerModelId: "C12" });
