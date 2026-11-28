@@ -1,4 +1,4 @@
-# Platehouse slicer image: OrcaSlicer 2.5.0, OpenSCAD
+# Platehouse slicer image: OrcaSlicer 2.5.3, OpenSCAD
 # 2026.11-RC0, landrun and occt-import-js behind Slicer HTTP contract 2.
 # amd64 only. The release workflow (.github/workflows/slicer-image.yml) builds
 # and publishes it; this file only defines it.
@@ -48,7 +48,7 @@ ARG APT_SNAPSHOT=20261107T000000Z
 
 # The versions the server reports in /v1/health, so the app can re-estimate when Orca changes. The Orca and
 # OpenSCAD download URLs are built from them, so they cannot drift apart.
-ARG ORCA_VERSION=2.5.0
+ARG ORCA_VERSION=2.5.3
 ARG OPENSCAD_VERSION=2026.11-RC0
 
 FROM --platform=linux/amd64 ${BASE} AS fetch
@@ -84,7 +84,7 @@ WORKDIR /dl
 # it does. The AppImage ships its presets only as binary .opc caches; the
 # JSON comes from Orca's source next.
 ARG ORCA_VERSION
-ARG ORCA_SHA256=d13eb0a9cd618ed080ab6b82c64c0a60c4501aac91e88d5ac2c3b526fb141a7c
+ARG ORCA_SHA256=9f267beb0d6264d0326c888616d2a5a81461acb847de1c44a5a3178b3049b89a
 RUN source /usr/local/lib/fetch.sh \
  && source /usr/local/lib/need.sh \
  && fetch "https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v${ORCA_VERSION}/OrcaSlicer_Linux_AppImage_Ubuntu2404_V${ORCA_VERSION}.AppImage" orca.AppImage "$ORCA_SHA256" \
@@ -103,12 +103,12 @@ RUN source /usr/local/lib/fetch.sh \
  && need -f /opt/orca/resources/profiles/OrcaFilamentLibrary.opc
 
 # Orca's BBL and OrcaFilamentLibrary profile JSON from OrcaSlicer's own
-# source at the commit tag v2.5.0 points to (the maintainer's call, 2026-11-08: a
-# lightweight tag on 40ecc66, resolved with git ls-remote). Fetched by that
+# source at the commit tag v2.5.3 points to (the maintainer's call, 2026-11-08: a
+# tag, resolved with git ls-remote; 40c0512 for v2.5.3). Fetched by that
 # commit, shallow, blobless and sparse; git checks every object against its
 # hash and HEAD is checked against the pin. A new Orca release means a new
 # commit pin, resolved the same way (the daily update workflow, slicer-image.yml).
-ARG ORCA_SRC_SHA=40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19
+ARG ORCA_SRC_SHA=40c05129f566f3aef354ef4f9a6b3761fc678365
 ARG ORCA_SRC_REPO=https://github.com/OrcaSlicer/OrcaSlicer.git
 RUN source /usr/local/lib/need.sh \
  && git init -q /dl/orca-src \

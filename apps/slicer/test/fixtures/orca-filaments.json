@@ -1,6 +1,6 @@
 {
-  "orca": "2.5.0",
-  "orcaSourceCommit": "40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19",
+  "orca": "2.5.3",
+  "orcaSourceCommit": "40c05129f566f3aef354ef4f9a6b3761fc678365",
   "printers": [
     "Bambu Lab A1 0.2 nozzle",
     "Bambu Lab A1 0.4 nozzle",
