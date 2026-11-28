@@ -8,6 +8,12 @@ export {
 } from "./limits.js";
 export { makerWorldDesignId, makerWorldUrl } from "./makerworld-link.js";
 export { type RangeSource, readMakerWorldXml } from "./model-xml.js";
+export {
+  MOVE_COPY_LIMITS,
+  MoveCopyError,
+  type MoveCopyProblem,
+  writeMovedCopy,
+} from "./move-copy.js";
 export { readProject } from "./parse.js";
 export {
   BLOCK_BYTES,
