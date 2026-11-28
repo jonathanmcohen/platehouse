@@ -92,6 +92,9 @@ export function settingsRepo(db: Kysely<DB>) {
           ...(patch.bucketVersioning === undefined
             ? {}
             : { bucketVersioning: patch.bucketVersioning }),
+          ...(patch.bedTooSmallRequeued === undefined
+            ? {}
+            : { bedTooSmallRequeued: patch.bedTooSmallRequeued }),
           updatedAt: sql`now()`,
         })
         .returning([...COLUMNS, MY_PRINTERS])
