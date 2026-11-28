@@ -2,7 +2,7 @@
 // and runMoveWorker running a fake worker under the fake wrappers.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLATE_MESH_LIMITS, type PlateFootprint, readPlateFootprint } from "@platehouse/threemf";
+import { type PlateFootprint, readPlateFootprint } from "@platehouse/threemf";
 import { buildSliceable, plateOrigin, sliceableEntries } from "@platehouse/threemf/test/sliceable";
 import { afterAll, afterEach, describe, expect, test } from "vitest";
 import { buildZip } from "../../../packages/threemf/test/support/fixture-builder.js";
@@ -147,6 +147,20 @@ describe("decideMove", () => {
     });
   });
 
+  test("plate 2 with a 300,000-point saved area gets an answer and does not throw", () => {
+    const area = Array.from({ length: 300_000 }, (_, i) => `${i % 256}x${i % 256}`);
+    const at = boxAt(300, 10, 20);
+    // A diagonal of points still has a box: 255 by 255, so plate 2 sits one column right.
+    const d = decideMove(footprint(at, { plates: 2, printableArea: area }), 2, bed, null);
+    expect(d.move).toBe(true);
+    if (d.move) expect(d.dx).toBeCloseTo(255 * 1.2 + 90 - 310, 9);
+    const flat = Array.from({ length: 300_000 }, (_, i) => `${i % 256}x5`);
+    expect(decideMove(footprint(at, { plates: 2, printableArea: flat }), 2, bed, null)).toEqual({
+      move: false,
+      why: "no_origin",
+    });
+  });
+
   test("plate 1 with no saved area still moves", () => {
     const d = decideMove(footprint(boxAt(210, 210, 20), { printableArea: null }), 1, bed, null);
     expect(d).toEqual({ move: true, dx: -130, dy: -130 });
@@ -258,6 +272,11 @@ describe("the messages", () => {
     expect(moveResult.safeParse({ moved: true, dx: 1, dy: 2, extra: 1 }).success).toBe(false);
     expect(moveResult.safeParse({ moved: "yes" }).success).toBe(false);
     expect(moveResult.safeParse({ moved: true, dx: Number.NaN, dy: 0 }).success).toBe(false);
+    expect(moveResult.safeParse(JSON.parse('{"moved":true,"dx":1e300,"dy":0}')).success).toBe(
+      false,
+    );
+    expect(moveResult.safeParse({ moved: true, dx: 0, dy: -200_001 }).success).toBe(false);
+    expect(moveResult.safeParse({ moved: true, dx: 200_000, dy: -200_000 }).success).toBe(true);
   });
 });
 
@@ -313,6 +332,11 @@ describe("moveFile", () => {
     const result = await moveFile({ input: s.input, outDir: s.outDir, plate: 1, bed });
     expect(result).toEqual({ moved: false, why: "unreadable" });
     expect(existsSync(s.copy)).toBe(false);
+    // The same entries without zip64 records move, so the refusal is the zip64.
+    const control = setup(buildZip(entries));
+    expect(await moveFile({ input: control.input, outDir: control.outDir, plate: 1, bed })).toEqual(
+      { moved: true, dx: -130, dy: -130 },
+    );
   });
 
   test("a plate the file does not have is unreadable", async () => {
@@ -349,7 +373,7 @@ describe("moveFile", () => {
     );
   });
 
-  test("the limits are the reader's own unless the caller lowers them", async () => {
+  test("a caller's lower limits reach the reader", async () => {
     const s = setup(buildSliceable({ plates: 1, filaments: 1, at: { x: 220, y: 220 } }));
     const result = await moveFile({
       input: s.input,
@@ -359,7 +383,6 @@ describe("moveFile", () => {
       limits: { triangles: 1 },
     });
     expect(result).toEqual({ moved: false, why: "unreadable" });
-    expect(PLATE_MESH_LIMITS.triangles).toBeGreaterThan(1);
   });
 });
 
@@ -444,16 +467,34 @@ describe("runMoveWorker", () => {
     });
   });
 
-  test.each(["resultLink", "bigResult", "badResult"] as const)(
-    "a %s result.json is failed",
-    async (kind) => {
-      const target = join(stubDir(), "elsewhere.json");
-      writeFileSync(target, '{"moved":true,"dx":1,"dy":1}');
-      const s = setup(kind === "resultLink" ? { kind, target } : { kind });
-      const run = await runMoveWorker(s.opts, s.moveDir);
-      expect(run.kind).toBe("failed");
-    },
-  );
+  test.each(["resultLink", "badResult"] as const)("a %s result.json is failed", async (kind) => {
+    const target = join(stubDir(), "elsewhere.json");
+    writeFileSync(target, '{"moved":true,"dx":1,"dy":1}');
+    const s = setup(kind === "resultLink" ? { kind, target } : { kind });
+    const run = await runMoveWorker(s.opts, s.moveDir);
+    expect(run.kind).toBe("failed");
+  });
+
+  test("a result.json of 65,537 bytes is failed unread, and one of 65,536 is read", async () => {
+    const big = setup({ kind: "bigResult" });
+    expect(await runMoveWorker(big.opts, big.moveDir)).toEqual({
+      kind: "failed",
+      detail: "The plate mover's answer could not be read.",
+    });
+    const edge = setup({ kind: "edgeResult" });
+    expect(await runMoveWorker(edge.opts, edge.moveDir)).toEqual({
+      kind: "result",
+      result: { moved: true, dx: 1, dy: 1 },
+    });
+  });
+
+  test("a worker that exits 0 without writing result.json is failed", async () => {
+    const s = setup({ kind: "noResult" });
+    expect(await runMoveWorker(s.opts, s.moveDir)).toEqual({
+      kind: "failed",
+      detail: "The plate mover's answer could not be read.",
+    });
+  });
 
   test("a worker that outlives its time is timedOut and its process is gone", async () => {
     const pidFile = join(stubDir(), "pid");

@@ -84,9 +84,15 @@ export type MoveResult =
   | { moved: true; dx: number; dy: number }
   | { moved: false; why: (typeof WORKER_REASONS)[number] };
 
+/** A shift is at most from one edge of the range to the other. */
+const shift = z
+  .number()
+  .min(-2 * MAX_COORD_MM)
+  .max(2 * MAX_COORD_MM);
+
 /** The worker's answer, read back by the server: strict, so nothing else gets through. */
 export const moveResult: z.ZodType<MoveResult> = z.discriminatedUnion("moved", [
-  z.strictObject({ moved: z.literal(true), dx: z.number(), dy: z.number() }),
+  z.strictObject({ moved: z.literal(true), dx: shift, dy: shift }),
   z.strictObject({ moved: z.literal(false), why: z.enum(WORKER_REASONS) }),
 ]);
 
@@ -333,24 +339,22 @@ function isMain(): boolean {
 
 if (isMain()) {
   const [input, outDir, plateText, bedText] = process.argv.slice(2);
-  const usage = (): never => {
-    process.stderr.write("usage: move.js <input.3mf> <outDir> <plate 1-999> <bedJson>\n");
-    process.exit(2);
-  };
-  if (!input || !outDir || !plateText || !bedText || !/^[1-9]\d{0,2}$/.test(plateText)) usage();
   let bed: z.infer<typeof workerBed> | null = null;
   try {
-    const parsed = workerBed.safeParse(JSON.parse(bedText as string));
+    const parsed = workerBed.safeParse(JSON.parse(bedText ?? ""));
     if (parsed.success) bed = parsed.data;
   } catch {
     // not JSON: bed stays null
   }
-  if (bed === null) usage();
+  if (!input || !outDir || !plateText || !/^[1-9]\d{0,2}$/.test(plateText) || bed === null) {
+    process.stderr.write("usage: move.js <input.3mf> <outDir> <plate 1-999> <bedJson>\n");
+    process.exit(2);
+  }
   moveFile({
-    input: input as string,
-    outDir: outDir as string,
+    input,
+    outDir,
     plate: Number(plateText),
-    bed: bed as LoadedBed,
+    bed,
     limits: PLATE_MESH_LIMITS,
   }).then(
     () => process.exit(0),

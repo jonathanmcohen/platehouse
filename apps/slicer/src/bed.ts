@@ -58,14 +58,15 @@ export function rectOf(points: ReadonlyArray<Point>): BedRect | null {
 /** The bounding box of 3 or more points with positive width and depth; else null. */
 export function boxOf(points: ReadonlyArray<Point>): BedRect | null {
   if (points.length < 3) return null;
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  const box = {
-    minX: Math.min(...xs),
-    minY: Math.min(...ys),
-    maxX: Math.max(...xs),
-    maxY: Math.max(...ys),
-  };
+  // Plain loops: spreading a long list into Math.min overflows the stack, and
+  // the points can come from an uploaded file.
+  const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  for (const p of points) {
+    if (p.x < box.minX) box.minX = p.x;
+    if (p.x > box.maxX) box.maxX = p.x;
+    if (p.y < box.minY) box.minY = p.y;
+    if (p.y > box.maxY) box.maxY = p.y;
+  }
   return box.maxX > box.minX && box.maxY > box.minY ? box : null;
 }
 

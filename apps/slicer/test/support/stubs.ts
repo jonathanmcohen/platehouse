@@ -506,12 +506,12 @@ writeFileSync(process.argv[3], "glTF");
 
 /**
  * A fake move worker module: node worker.mjs <input> <outDir> <plate>
- * <bedJson>. When `log` is given it appends the arguments as one JSON line.
+ * <bedJson> (argv 2 to 5). When `log` is given it appends the arguments as one JSON line.
  * "moved" copies the input to moved.3mf and writes a moved result; "notMoved"
  * writes a not-moved result for `why`. "copyLink", "copyFifo" and
  * "copyFolder" leave moved.3mf as a link to `target`, a FIFO or a folder, and
  * "noCopy" leaves none, as code inside the worker could. "resultLink" leaves
- * result.json as a link to `target`; "bigResult" writes 65,537 bytes and
+ * result.json as a link to `target`; "bigResult" writes a valid answer padded to 65,537 bytes (one over the cap), "edgeResult" one padded to 65,536 (at it), "noResult" none, and
  * "badResult" a result that is not one. "crash" writes "boom" to stderr and
  * exits 1; "sleep" writes its pid to `pidFile` and waits for a kill.
  */
@@ -526,6 +526,8 @@ export function fakeMoveWorker(
     | { kind: "noCopy" }
     | { kind: "resultLink"; target: string }
     | { kind: "bigResult" }
+    | { kind: "edgeResult" }
+    | { kind: "noResult" }
     | { kind: "badResult" }
     | { kind: "crash" }
     | { kind: "sleep"; pidFile: string },
@@ -535,7 +537,7 @@ export function fakeMoveWorker(
   const head = `import { appendFileSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-const [input, outDir] = process.argv.slice(2, 4);
+const [input, outDir] = process.argv.slice(2, 6);
 const copy = join(outDir, "moved.3mf");
 const result = join(outDir, "result.json");
 const MOVED = '{"moved":true,"dx":-130,"dy":-130}';
@@ -575,8 +577,17 @@ writeFileSync(result, MOVED);
 `;
       break;
     case "bigResult":
-      body = `writeFileSync(result, Buffer.alloc(65537, 32));
+      body = `const s = '{"moved":true,"dx":1,"dy":1}';
+writeFileSync(result, s + " ".repeat(65537 - s.length));
 `;
+      break;
+    case "edgeResult":
+      body = `const s = '{"moved":true,"dx":1,"dy":1}';
+writeFileSync(result, s + " ".repeat(65536 - s.length));
+`;
+      break;
+    case "noResult":
+      body = "";
       break;
     case "badResult":
       body = `writeFileSync(result, '{"moved":"yes"}');
