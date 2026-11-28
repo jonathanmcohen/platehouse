@@ -13,7 +13,7 @@
 //
 // The decision is geometry only and works from numbers read from the file,
 // so every number is checked as finite and within the range before it is
-// used (Global Constraints 5). Several objects are not packed: the plate's
+// used. Several objects are not packed: the plate's
 // objects move together, by one shift, and are refused when together they
 // do not fit.
 import { realpathSync, writeFileSync } from "node:fs";
@@ -60,7 +60,7 @@ export type NotMovedReason =
   | "sandbox_off"
   | "failed";
 
-/** The sentence for each reason, put after the too-big detail (Global Constraints). */
+/** The sentence for each reason, put after the too-big detail. */
 export const NOT_MOVED: Readonly<Record<NotMovedReason, string>> = Object.freeze({
   too_wide: "The plate was not moved: its objects together are wider than this bed.",
   too_deep: "The plate was not moved: its objects together are deeper than this bed.",
