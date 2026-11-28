@@ -83,6 +83,30 @@ good for comparing and planning, not exact.
   OrcaSlicer version, the library is re-estimated in the background.
 - No G-code is kept. A slice is used for its numbers and thrown away.
 
+## Plates laid out for a bigger printer
+
+When a plate's objects sit wholly off your printer's bed, Platehouse tries the plate again with
+them moved to the middle of your bed. It moves them sideways only, with no turning, scaling or
+rearranging. Only a copy is moved; your file is not changed. The estimate then shows **Layout**:
+"Moved to the middle of this printer's bed. Your file is unchanged."
+
+It is not moved, and still says "The plate is too big for this printer's bed.", when:
+
+- the objects together are wider or deeper than the bed;
+- in the middle they would cross an area the printer cannot print on;
+- it is plate 2 or later of a file that does not say the size of the bed it was laid out for;
+- the file cannot be read within the limits;
+- the file is over about 400 MiB (the slicer's `/work` has no room for a copy);
+- the slicer's sandbox is off.
+
+Three more cases are not moved either: the objects are already in the middle of the bed, the
+printer's bed is not a rectangle, or the move could not be completed.
+
+**Details** says which.
+
+Plates refused as too big in 0.1.1 are tried once more after the upgrade, once the slicer reports
+its sandbox on. Upgrade both images: an older slicer cannot move plates.
+
 ## When a plate cannot be sliced
 
 The plate shows the reason in plain words, with OrcaSlicer's own message behind a **Details**
@@ -94,7 +118,7 @@ get their numbers. The reasons are:
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | This file's print settings do not fit the selected printer.                                                                                                   | The file's process cannot be used on your printer.                                                                                                 |
 | This file cannot be switched to the selected printer.                                                                                                         | The file is limited to printers that do not include yours.                                                                                         |
-| The plate is too big for this printer's bed.                                                                                                                  | Objects do not fit, or sit outside the printable area.                                                                                             |
+| The plate is too big for this printer's bed.                                                                                                                  | Objects do not fit, or sit outside the printable area, even moved to the middle of the bed. |
 | This plate needs a different nozzle or extruder setup than the selected printer has.                                                                          | For example a dual-nozzle file on a single-nozzle printer.                                                                                         |
 | The filaments on this plate need print temperatures too far apart to print together.                                                                          | OrcaSlicer code -62.                                                                                                                               |
 | The slicer found print paths on this plate that would collide.                                                                                                | OrcaSlicer code -101.                                                                                                                              |
