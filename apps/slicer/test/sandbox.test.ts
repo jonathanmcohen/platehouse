@@ -17,6 +17,7 @@ import {
   MAX_RENDER_OUTPUT_BYTES,
   MIN_LANDLOCK_ABI,
   NODE_LIBS,
+  ORCA_FILE_SIZE_BYTES,
   oomFirst,
   prlimitArgs,
   prlimitCommand,
@@ -824,6 +825,32 @@ describe("the move worker's sandbox", () => {
     for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
       expect(() => prlimitArgs("move", 120, bad)).toThrow();
     }
+  });
+
+  test("prlimit refuses a file-size limit above the /work tmpfs, and accepts exactly that size", () => {
+    expect(() => prlimitArgs("move", 120, ORCA_FILE_SIZE_BYTES + 1)).toThrow();
+    expect(prlimitArgs("move", 120, ORCA_FILE_SIZE_BYTES)).toContain(
+      `--fsize=${ORCA_FILE_SIZE_BYTES}`,
+    );
+  });
+
+  // landrun splits its list flags on commas, and a path that is not absolute
+  // and normal, or that overlaps the folder it may write, would widen a rule.
+  test.each([
+    ["an empty input", { input: "" }],
+    ["a relative input", { input: "orca/input.3mf" }],
+    ["an input with ..", { input: `${DIR}/orca/../orca/input.3mf` }],
+    ["an input with a comma", { input: `${DIR}/orca/in,put.3mf` }],
+    ["an input inside the folder it writes", { input: `${moveDir}/input.3mf` }],
+    ["an input equal to the folder it writes", { input: moveDir }],
+    ["a folder not named move", { dir: `${DIR}/other` }],
+    ["a relative folder", { dir: "move" }],
+  ])("refuses %s", (_name, override) => {
+    expect(() => sandboxRules("move", { ...paths, ...override })).toThrow();
+  });
+
+  test("accepts a server-only input path outside orca/", () => {
+    expect(() => sandboxRules("move", { ...paths, input: `${DIR}/move-input.3mf` })).not.toThrow();
   });
 
   test("the other programs ignore the file-size argument", () => {

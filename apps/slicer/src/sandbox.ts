@@ -46,7 +46,7 @@ import {
   readFileSync,
   readSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, isAbsolute, join, posix } from "node:path";
 import { LIMITS } from "@platehouse/slicer-contract";
 import { launcherEnv, scratchEnv } from "./orca-env.js";
 
@@ -237,6 +237,25 @@ export function sandboxRules(program: SandboxedProgram, paths: SandboxPaths): Sa
       // file: it gets that file alone, not the job folder or Orca's folder,
       // and writes only its own folder (the job's move folder).
       if (paths.input === undefined) throw new Error("the move worker needs its input file");
+      // landrun splits its list flags on commas and takes each path as given,
+      // so each path must be absolute, already normal and comma-free, the
+      // folder must be the move folder, and the input must not sit in or be
+      // the folder the worker may write. Shape only: where the input lives
+      // is the caller's choice.
+      for (const [name, p] of [
+        ["input file", paths.input],
+        ["folder", dir],
+      ] as const) {
+        if (p === "" || !isAbsolute(p) || posix.normalize(p) !== p || p.includes(",")) {
+          throw new Error(
+            `the move worker's ${name} must be an absolute, normal path with no comma`,
+          );
+        }
+      }
+      if (basename(dir) !== "move") throw new Error("the move worker's folder must be named move");
+      if (paths.input === dir || paths.input.startsWith(`${dir}/`)) {
+        throw new Error("the move worker's input file must be outside the folder it writes");
+      }
       return {
         rox: [paths.nodeDir, ...NODE_LIBS],
         ro: [paths.appDir, paths.input],
@@ -436,11 +455,13 @@ export function prlimitArgs(
       return [cpu, nproc, `--fsize=${LIMITS.stepOutputBytes}`, "--core=0"];
     case "move":
       // The moved copy is the input's size plus a margin, so the caller
-      // passes that figure; without a usable one the run does not start.
+      // passes that figure; without a usable one the run does not start. Nothing
+      // the worker writes can be larger than the /work tmpfs.
       if (
         fileSizeBytes === undefined ||
         !Number.isSafeInteger(fileSizeBytes) ||
-        fileSizeBytes <= 0
+        fileSizeBytes <= 0 ||
+        fileSizeBytes > ORCA_FILE_SIZE_BYTES
       ) {
         throw new Error("the move worker needs a file-size limit");
       }
