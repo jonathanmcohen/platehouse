@@ -845,6 +845,15 @@ describe("the move worker's sandbox", () => {
     ["an input equal to the folder it writes", { input: moveDir }],
     ["a folder not named move", { dir: `${DIR}/other` }],
     ["a relative folder", { dir: "move" }],
+    ["a folder with a trailing slash", { dir: `${moveDir}/` }],
+    [
+      "an input inside a folder with a trailing slash",
+      { dir: `${moveDir}/`, input: `${moveDir}/input.3mf` },
+    ],
+    ["an input with a trailing slash", { input: `${DIR}/orca/input.3mf/` }],
+    ["an empty folder", { dir: "" }],
+    ["a folder with a comma", { dir: `${DIR}/a,b/move` }],
+    ["a folder with ..", { dir: `${DIR}/x/../move` }],
   ])("refuses %s", (_name, override) => {
     expect(() => sandboxRules("move", { ...paths, ...override })).toThrow();
   });

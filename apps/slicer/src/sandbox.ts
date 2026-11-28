@@ -246,9 +246,15 @@ export function sandboxRules(program: SandboxedProgram, paths: SandboxPaths): Sa
         ["input file", paths.input],
         ["folder", dir],
       ] as const) {
-        if (p === "" || !isAbsolute(p) || posix.normalize(p) !== p || p.includes(",")) {
+        if (
+          p === "" ||
+          !isAbsolute(p) ||
+          posix.normalize(p) !== p ||
+          p.includes(",") ||
+          (p.length > 1 && p.endsWith("/"))
+        ) {
           throw new Error(
-            `the move worker's ${name} must be an absolute, normal path with no comma`,
+            `the move worker's ${name} must be an absolute, normal path with no comma or trailing slash`,
           );
         }
       }
