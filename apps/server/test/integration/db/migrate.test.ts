@@ -406,10 +406,14 @@ describe("0007 My printers", () => {
     });
     // Every existing estimate is untouched: the same rows, printer ids and
     // numbers. Migrating to the latest also runs 0011, which adds started_at
-    // and leaves it empty on rows that already existed.
+    // and leaves it empty on rows that already existed, and 0018, which adds
+    // moved_to_bed and reads false on them.
     const after = (await estimateRows(db)) as Array<Record<string, unknown>>;
     expect(after.map((row) => row.startedAt)).toEqual([null, null]);
-    expect(after.map(({ startedAt: _started, ...rest }) => rest)).toEqual(before);
+    expect(after.map((row) => row.movedToBed)).toEqual([false, false]);
+    expect(after.map(({ startedAt: _started, movedToBed: _moved, ...rest }) => rest)).toEqual(
+      before,
+    );
   });
 
   test("a fresh database gets the P1S 0.4 default as its one printer", async () => {
