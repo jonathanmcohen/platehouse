@@ -101,7 +101,16 @@ function slicerText(n: Numbers): string | null {
 }
 
 /** Time, weight, and the facts the numbers came from. */
-function Facts({ numbers, printerWord }: { numbers: Numbers; printerWord: string }) {
+function Facts({
+  numbers,
+  printerWord,
+  movedToBed = false,
+}: {
+  numbers: Numbers;
+  printerWord: string;
+  /** Whether the slicer moved the plate onto the bed (an estimate only). */
+  movedToBed?: boolean;
+}) {
   const i18n = useI18n();
   const { t, fmt } = i18n;
   const slicer = slicerText(numbers);
@@ -130,6 +139,12 @@ function Facts({ numbers, printerWord }: { numbers: Numbers; printerWord: string
             <dd>{numbers.processProfile}</dd>
           </>
         )}
+        {movedToBed ? (
+          <>
+            <dt>{t("model.numbers.layout")}</dt>
+            <dd>{t("model.numbers.movedToBed")}</dd>
+          </>
+        ) : null}
       </dl>
       <FilamentList filaments={numbers.filaments} />
     </>
@@ -180,7 +195,11 @@ function EstimateNumbers({
               {pending ? ` ${t("model.numbers.onItsWay", { printer: shownName })}` : null}
             </p>
           ) : null}
-          <Facts numbers={numbers} printerWord={t("model.numbers.printer")} />
+          <Facts
+            numbers={numbers}
+            printerWord={t("model.numbers.printer")}
+            movedToBed={numbers.movedToBed}
+          />
         </>
       )}
     </div>

@@ -28,6 +28,7 @@ The pages in this section:
 - [Activity](./activity.md): library numbers, job progress and recent events.
 - [Settings](./settings.md): the accent colour, language, My printers, API tokens, Sign out
   everywhere, model names and trash.
+- [New in 0.1.2](./new-in-0-1-2.md): what changed in 0.1.2, and what to check before you upgrade.
 - [New in 0.1.1](./new-in-0-1-1.md): what changed in 0.1.1, and what to check before you upgrade.
 - [New in 0.1.0](./new-in-0-1-0.md): the features added late in 0.1.0, the first release.
 

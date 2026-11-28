@@ -273,8 +273,13 @@ export const PLATE_NUMBERS_DOC = {
           type: "string",
           description: "For a stale set: the printer, or OrcaSlicer version, it was made for",
         },
+        movedToBed: {
+          type: "boolean",
+          description:
+            "True when the slicer moved the plate's objects to the middle of this printer's bed to estimate it, because they were laid out for a bigger printer. The file is unchanged.",
+        },
       },
-      required: [...NUMBER_SET_REQUIRED, "state"],
+      required: [...NUMBER_SET_REQUIRED, "state", "movedToBed"],
     },
     failure: {
       type: "object",

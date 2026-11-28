@@ -39,6 +39,7 @@ import {
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { type LoadedBed, loadedBed } from "./bed.js";
 
 export const VENDOR = "BBL";
 export const LIBRARY = "OrcaFilamentLibrary";
@@ -674,6 +675,11 @@ export interface Profiles {
   /** Absolute path of a menu printer's flattened machine file, or null. */
   machineFile(printerId: string): string | null;
   /**
+   * A menu printer's bed rectangle and excluded area, read from its machine
+   * file when the profiles were loaded; null for a printer not on the menu.
+   */
+  bed(printerId: string): LoadedBed | null;
+  /**
    * The default filament for a type on a menu printer, or null: the slice
    * then keeps the file's own filament for that slot.
    */
@@ -700,6 +706,17 @@ export function loadProfiles(dir: string): Profiles {
       if (pick) filaments.push({ printer, type, profile: pick.profile });
     }
   }
+  const beds = new Map<string, LoadedBed>();
+  for (const [id, p] of byId) {
+    let bed: LoadedBed;
+    try {
+      bed = loadedBed(JSON.parse(readFileSync(join(dir, p.file), "utf8")));
+    } catch {
+      // Image data is trusted; a file that cannot be read is a bed that cannot take a move.
+      bed = { rect: null, exclude: null };
+    }
+    beds.set(id, bed);
+  }
   return {
     printers: manifest.printers.map(({ id, model, modelId, nozzle }) => ({
       id,
@@ -712,6 +729,7 @@ export function loadProfiles(dir: string): Profiles {
       const p = byId.get(printerId);
       return p ? join(dir, p.file) : null;
     },
+    bed: (printerId) => beds.get(printerId) ?? null,
     filamentFor: (printerId, type) => {
       if (!byId.has(printerId)) return null;
       const byType = manifest.filaments[printerId];

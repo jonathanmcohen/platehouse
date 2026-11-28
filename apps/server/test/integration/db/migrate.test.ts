@@ -61,6 +61,7 @@ const SHIPPED = [
   "0015_plate_mesh.sql",
   "0016_jobs_database.sql",
   "0017_kernel_sandbox_message.sql",
+  "0018_estimate_moved_to_bed.sql",
 ];
 const NEXT = String(SHIPPED.length + 1).padStart(4, "0");
 
@@ -405,10 +406,14 @@ describe("0007 My printers", () => {
     });
     // Every existing estimate is untouched: the same rows, printer ids and
     // numbers. Migrating to the latest also runs 0011, which adds started_at
-    // and leaves it empty on rows that already existed.
+    // and leaves it empty on rows that already existed, and 0018, which adds
+    // moved_to_bed and reads false on them.
     const after = (await estimateRows(db)) as Array<Record<string, unknown>>;
     expect(after.map((row) => row.startedAt)).toEqual([null, null]);
-    expect(after.map(({ startedAt: _started, ...rest }) => rest)).toEqual(before);
+    expect(after.map((row) => row.movedToBed)).toEqual([false, false]);
+    expect(after.map(({ startedAt: _started, movedToBed: _moved, ...rest }) => rest)).toEqual(
+      before,
+    );
   });
 
   test("a fresh database gets the P1S 0.4 default as its one printer", async () => {
@@ -1316,5 +1321,82 @@ describe("0017 kernel sandbox message", () => {
       estimates.map((r) => r.failureDetail),
       `failure_detail after 0017: ${JSON.stringify(estimates)}`,
     ).toEqual(details.map((d) => d[1]));
+  });
+});
+
+// Migration 0018 (0.1.2 step 5, #489) adds the two columns for moving a plate
+// onto a smaller printer's bed.
+describe("0018 moved to bed", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "ph-migrations-"));
+    await cp(MIGRATIONS_DIR, dir, { recursive: true });
+    const later = (await readdir(dir)).filter(
+      (name) => /^\d{4}_/.test(name) && Number(name.slice(0, 4)) > 17,
+    );
+    expect(later).toContain("0018_estimate_moved_to_bed.sql");
+    for (const name of later) await rm(join(dir, name));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("adds both columns as boolean not null default false, and old rows read false", async () => {
+    const { db } = await pgc.freshDatabase();
+    await migrateFrom(db, dir);
+    const model = "0190a0b0-0000-7000-8000-000000000051";
+    const source = "0190a0b0-0000-7000-8000-000000000052";
+    const file = "0190a0b0-0000-7000-8000-000000000053";
+    const plate = "0190a0b0-0000-7000-8000-000000000054";
+    const estimate = "0190a0b0-0000-7000-8000-000000000055";
+    await sql`insert into models (id, name) values (${model}, 'Synthetic moved')`.execute(db);
+    await sql`
+      insert into blobs (id, model_id, key, kind, content_type)
+      values (${source}, ${model}, ${`models/${model}/${source}`}, 'source', 'model/3mf')
+    `.execute(db);
+    await sql`
+      insert into files (id, model_id, blob_id, name, original_name, kind, size, sha256)
+      values (${file}, ${model}, ${source}, 'a.3mf', 'a.3mf', '3mf', 1, ${Buffer.alloc(32)})
+    `.execute(db);
+    await sql`
+      insert into plates (id, file_id, "index", object_count) values (${plate}, ${file}, 1, 1)
+    `.execute(db);
+    await sql`
+      insert into estimates (id, plate_id, source, printer_id, slicer, slicer_version, status)
+      values (${estimate}, ${plate}, 'platehouse', 'p1', 'OrcaSlicer', 'v1', 'pending')
+    `.execute(db);
+
+    await migrate(db);
+
+    const columns = (
+      await sql<{ table: string; column: string; type: string; nullable: string; def: string }>`
+        select table_name as "table", column_name as "column", data_type as "type",
+               is_nullable as "nullable", column_default as "def"
+        from information_schema.columns
+        where (table_name = 'estimates' and column_name = 'moved_to_bed')
+           or (table_name = 'settings' and column_name = 'bed_too_small_requeued')
+        order by table_name
+      `.execute(db)
+    ).rows;
+    expect(columns).toEqual([
+      { table: "estimates", column: "moved_to_bed", type: "boolean", nullable: "NO", def: "false" },
+      {
+        table: "settings",
+        column: "bed_too_small_requeued",
+        type: "boolean",
+        nullable: "NO",
+        def: "false",
+      },
+    ]);
+    const old = await sql<{ movedToBed: boolean }>`
+      select moved_to_bed from estimates where id = ${estimate}
+    `.execute(db);
+    expect(old.rows).toEqual([{ movedToBed: false }]);
+    const settings = await sql<{ bedTooSmallRequeued: boolean }>`
+      select bed_too_small_requeued from settings
+    `.execute(db);
+    expect(settings.rows).toEqual([{ bedTooSmallRequeued: false }]);
   });
 });

@@ -1377,6 +1377,10 @@
                                         "staleFor": {
                                           "type": "string",
                                           "description": "For a stale set: the printer, or OrcaSlicer version, it was made for"
+                                        },
+                                        "movedToBed": {
+                                          "type": "boolean",
+                                          "description": "True when the slicer moved the plate's objects to the middle of this printer's bed to estimate it, because they were laid out for a bigger printer. The file is unchanged."
                                         }
                                       },
                                       "required": [
@@ -1391,7 +1395,8 @@
                                         "timeSeconds",
                                         "weightGrams",
                                         "filaments",
-                                        "state"
+                                        "state",
+                                        "movedToBed"
                                       ]
                                     },
                                     "failure": {
@@ -2050,6 +2055,10 @@
                                   "staleFor": {
                                     "type": "string",
                                     "description": "For a stale set: the printer, or OrcaSlicer version, it was made for"
+                                  },
+                                  "movedToBed": {
+                                    "type": "boolean",
+                                    "description": "True when the slicer moved the plate's objects to the middle of this printer's bed to estimate it, because they were laid out for a bigger printer. The file is unchanged."
                                   }
                                 },
                                 "required": [
@@ -2064,7 +2073,8 @@
                                   "timeSeconds",
                                   "weightGrams",
                                   "filaments",
-                                  "state"
+                                  "state",
+                                  "movedToBed"
                                 ]
                               },
                               "failure": {

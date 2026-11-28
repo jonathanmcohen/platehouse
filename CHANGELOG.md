@@ -9,6 +9,7 @@ All notable changes to Platehouse are recorded here. The format follows
 ### Added
 
 - Each release now gets a GitHub Release page. Once both images of a release are published, a workflow opens a draft with the images, their digests and the changelog links filled in, and the maintainer completes and publishes it ([#496](https://github.com/jonathanmcohen/platehouse/issues/496)).
+- A plate laid out for a bigger printer is now estimated on your printer when its objects fit there. Platehouse moves them to the middle of your bed for the estimate (your file is not changed) and says so beside the numbers. A plate whose objects still do not fit says the plate is too big, as before. Plates refused as too big in 0.1.1 are tried again once after the upgrade ([#489](https://github.com/jonathanmcohen/platehouse/issues/489)).
 
 ### Changed
 

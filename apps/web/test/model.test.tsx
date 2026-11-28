@@ -31,8 +31,15 @@
 // and only with a .3mf), each set of numbers labelled with where it came
 // from, the About tab rendering renderMarkdown (packages/makerworld) with the licence
 // note beside the licence, and the page CSS using only studio.css tokens.
+// The Layout line (issue #489): a moved estimate says so right after Process,
+// one that was not moved, and Bambu's own numbers, have none; the Spanish and
+// French strings of the line are checked through the translator.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { createTranslator, messagesOf } from "@platehouse/i18n";
+import en from "@platehouse/i18n/locales/en.json";
+import es from "@platehouse/i18n/locales/es.json";
+import fr from "@platehouse/i18n/locales/fr.json";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
@@ -198,6 +205,7 @@ function estimate(
               profileSource: "bambu",
             },
           ],
+    movedToBed: false,
     state,
     ...overrides,
   } as NonNullable<PlateNumbers["platehouse"]>;
@@ -867,6 +875,60 @@ describe("each set of numbers says where it came from", () => {
     await render(pageAt(MODEL_ID));
     expect(text(plateItems()[0])).toContain(`Estimating for ${P1S_NAME}.`);
     expect(text(plateItems()[1])).toContain(`Platehouse estimate for ${P1S_NAME}`);
+  });
+
+  describe("the Layout line", () => {
+    const MOVED_EN = "Moved to the middle of this printer's bed. Your file is unchanged.";
+
+    function layoutTerm(li: Element | undefined): Element | undefined {
+      return [...(li?.querySelectorAll("dt") ?? [])].find((dt) => dt.textContent === "Layout");
+    }
+
+    test("a moved estimate says so in its facts", async () => {
+      models.set(
+        MODEL_ID,
+        model([
+          threeMf([plate(1, "Base", { platehouse: estimate("current", { movedToBed: true }) })]),
+        ]),
+      );
+      await render(pageAt(MODEL_ID));
+      const dl = plateItems()[0]?.querySelector("dl.ph-numbers-facts");
+      const terms = [...(dl?.querySelectorAll("dt") ?? [])].map((dt) => dt.textContent);
+      const layout = layoutTerm(plateItems()[0]);
+      expect(layout?.nextElementSibling?.tagName).toBe("DD");
+      expect(layout?.nextElementSibling?.textContent).toBe(MOVED_EN);
+      expect(terms).toContain("Process");
+      expect(terms.indexOf("Layout")).toBe(terms.indexOf("Process") + 1);
+    });
+
+    test("an estimate that was not moved has no Layout line", async () => {
+      models.set(
+        MODEL_ID,
+        model([
+          threeMf([plate(1, "Base", { platehouse: estimate("current", { movedToBed: false }) })]),
+        ]),
+      );
+      await render(pageAt(MODEL_ID));
+      expect(layoutTerm(plateItems()[0])).toBeUndefined();
+    });
+
+    test("Bambu's own numbers have no Layout line", async () => {
+      await render(pageAt(MODEL_ID));
+      expect(layoutTerm(plateItems()[0])).toBeUndefined();
+    });
+
+    test("the catalogs have the Layout line in Spanish and French, read through the translator", () => {
+      const es_ = createTranslator("es", messagesOf(es), messagesOf(en));
+      expect(es_.t("model.numbers.layout")).toBe("Disposici\u00f3n");
+      expect(es_.t("model.numbers.movedToBed")).toBe(
+        "Se movi\u00f3 al centro de la cama de esta impresora. Tu archivo no cambia.",
+      );
+      const fr_ = createTranslator("fr", messagesOf(fr), messagesOf(en));
+      expect(fr_.t("model.numbers.layout")).toBe("Disposition");
+      expect(fr_.t("model.numbers.movedToBed")).toBe(
+        "D\u00e9plac\u00e9 au centre du lit de cette imprimante. Votre fichier n'est pas modifi\u00e9.",
+      );
+    });
   });
 });
 

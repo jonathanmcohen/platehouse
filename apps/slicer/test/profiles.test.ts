@@ -5,7 +5,7 @@
 // own preset for the printer, else the generic one; filaments.test.ts), and
 // Orca's process_full folder gets every instantiable machine's default
 // process (without it a printer switch fails with code -3, gate run 3).
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
@@ -242,6 +242,34 @@ describe("the image's profile folder", () => {
     expect(profiles.filamentFor("Bambu Lab A1 0.4 nozzle", "PETG")).toBeNull();
     expect(profiles.filamentFor("Bambu Lab A1 0.4 nozzle", "NOPE")).toBeNull();
     expect(profiles.machineFile("Bambu Lab Retired 0.4 nozzle")).toBeNull();
+  });
+
+  test("each menu printer's bed is read from its machine file", () => {
+    const out = scratch();
+    buildProfiles(loadIndex(profileTree()), out);
+    const profiles = loadProfiles(out);
+    expect(profiles.bed("Bambu Lab P1S 0.4 nozzle")).toEqual({
+      rect: { minX: 0, minY: 0, maxX: 256, maxY: 256 },
+      exclude: { minX: 0, minY: 0, maxX: 18, maxY: 28 },
+    });
+    expect(profiles.bed("Bambu Lab A1 0.4 nozzle")).toEqual({
+      rect: { minX: 0, minY: 0, maxX: 180, maxY: 180 },
+      exclude: null,
+    });
+    expect(profiles.bed("Bambu Lab Retired 0.4 nozzle")).toBeNull();
+  });
+
+  test("a machine file deleted after the build gives no bed and no throw", () => {
+    const out = scratch();
+    buildProfiles(loadIndex(profileTree()), out);
+    const file = join(out, "manifest.json");
+    const manifest = JSON.parse(readFileSync(file, "utf8"));
+    const p1s = manifest.printers.find((p: { id: string }) => p.id === "Bambu Lab P1S 0.4 nozzle");
+    rmSync(join(out, p1s.file));
+    expect(loadProfiles(out).bed("Bambu Lab P1S 0.4 nozzle")).toEqual({
+      rect: null,
+      exclude: null,
+    });
   });
 
   test("the Bambu preset is written flattened through the filament library", () => {

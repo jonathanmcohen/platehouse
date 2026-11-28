@@ -312,7 +312,7 @@ container, the slicer, which is locked down.
   That clean-up runs only when the slicer image's own entrypoint is PID 1, so do not add an init
   in front of it (`init: true` in Compose, `--init` with `docker run`); the slicer logs at
   start-up when the clean-up is off.
-- **Each program is boxed in further.** OpenSCAD, OrcaSlicer and the STEP converter each run under
+- **Each program is boxed in further.** OpenSCAD, OrcaSlicer, the STEP converter and the plate mover each run under
   a Linux Landlock sandbox that lets them write only to their own job folder, so none can read or
   change another job's files, and that refuses them any TCP connection. The sandbox does not block
   UDP; the slicer's internal network is what keeps that from reaching anything (see below). Each
@@ -320,9 +320,14 @@ container, the slicer, which is locked down.
   - OpenSCAD reads fonts and the graphics and language settings it renders with.
   - OrcaSlicer reads its own files, the printer and filament profiles, and fonts.
   - The STEP converter reads the slicer's own code, which holds the converter.
+  - The plate mover reads the slicer's own code and the one file being sliced, and writes only its
+    own folder; the slicer reads back only its short result, and hands the moved copy to
+    OrcaSlicer only when it is an ordinary file. Its file-size limit caps each file it writes,
+    not the total, so a mover compromised through a Node or zlib bug could fill `/work` until the
+    job is released, as OrcaSlicer's own per-file limit already allows.
 
   Each also runs with limits on CPU time, file size and processes, and OpenSCAD on memory too.
-  When the container runs out of memory, the kernel stops the render, slice or conversion first,
+  When the container runs out of memory, the kernel stops the render, slice, conversion or plate move first,
   not the slicer. The slicer reads a program's results only when each is an ordinary file of a
   limited size, never through a link. OrcaSlicer works in its own folder inside the job folder, and
   the slicer keeps the files it writes itself, such as the slice's time and memory report, in the
