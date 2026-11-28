@@ -17,7 +17,9 @@ simply delays it until it is upgraded.
 
 ## Changes
 
-- **Plates laid out for a bigger printer.** When a plate's objects sit wholly off your printer's
-  bed, Platehouse estimates a copy of the plate with them moved to the middle of the bed, and says
-  so beside the numbers. Your file is not changed. See
+- **Plates laid out for a bigger printer.** The slicer now uses OrcaSlicer 2.5.3, which puts a
+  plate whose objects together fit your printer's bed in the middle of it and keeps every object.
+  Where OrcaSlicer still refuses such a plate, Platehouse estimates a copy of the plate with the
+  objects moved to the middle of the bed, and says so beside the numbers. Your file is not
+  changed. See
   [Printers and estimates](./printers-and-estimates.md#plates-laid-out-for-a-bigger-printer).

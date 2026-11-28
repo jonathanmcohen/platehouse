@@ -2,7 +2,7 @@
 // use mostly Bambu Filaments"): Bambu's own preset for
 // that printer where Orca has one, then the Generic preset for that printer,
 // then the file's own filament (no pick). The first block runs over a digest
-// of the real Orca 2.5.0 BBL profiles (test/fixtures/orca-filaments.json,
+// of the real Orca 2.5.3 BBL profiles (test/fixtures/orca-filaments.json,
 // written by test/support/filament-digest.ts from Orca's source at the
 // image's pinned commit); the container tests check the image against it.
 import { readFileSync } from "node:fs";
@@ -39,7 +39,7 @@ const printer = (model: string, nozzle: string) => `Bambu Lab ${model} ${nozzle}
 
 /**
  * The printer x type pairs with neither a Bambu nor a Generic preset in Orca
- * 2.5.0, which keep the file's own filament: no 0.2 mm TPU on any printer,
+ * 2.5.3, which keep the file's own filament: no 0.2 mm TPU on any printer,
  * and no ABS or ASA on the A1 mini or the A2L.
  */
 const FILE_FALLBACKS = [
@@ -66,10 +66,10 @@ describe("the mapping table", () => {
   });
 });
 
-describe("over the real Orca 2.5.0 BBL profiles", () => {
-  test("the digest is Orca 2.5.0 at the image's pinned source commit, with all 56 menu printers", () => {
-    expect(digest.orca).toBe("2.5.0");
-    expect(digest.orcaSourceCommit).toBe("40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19");
+describe("over the real Orca 2.5.3 BBL profiles", () => {
+  test("the digest is Orca 2.5.3 at the image's pinned source commit, with all 56 menu printers", () => {
+    expect(digest.orca).toBe("2.5.3");
+    expect(digest.orcaSourceCommit).toBe("40c05129f566f3aef354ef4f9a6b3761fc678365");
     const expected = MODELS.flatMap((m) => NOZZLES.map((n) => printer(m, n))).sort();
     expect([...digest.printers].sort()).toEqual(expected);
     expect(digest.printers).toHaveLength(56);
@@ -116,7 +116,7 @@ describe("over the real Orca 2.5.0 BBL profiles", () => {
             c.type === type &&
             c.compatible.includes(p),
         );
-        // Orca 2.5.0 has at most one Bambu preset per printer and type, so
+        // Orca 2.5.3 has at most one Bambu preset per printer and type, so
         // the pick never has to break a tie on real data.
         expect(bambu.length, `${p} ${type}`).toBeLessThanOrEqual(1);
         if (bambu[0]) {
@@ -130,7 +130,7 @@ describe("over the real Orca 2.5.0 BBL profiles", () => {
       }
     }
     expect(fileFallbacks.sort()).toEqual(FILE_FALLBACKS);
-    // Wherever 2.5.0 lacks the Bambu preset it lacks the Generic one too.
+    // Wherever 2.5.3 lacks the Bambu preset it lacks the Generic one too.
     expect(genericFallbacks).toEqual([]);
   });
 

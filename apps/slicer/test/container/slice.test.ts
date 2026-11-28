@@ -51,12 +51,15 @@ describe("slicing in the image", () => {
 
   // A plate laid out for a bigger printer (#480). The cube's centre is at
   // (220, 220): inside the P1S's 256 mm bed, but off the A1 mini's 180 mm bed.
-  // OrcaSlicer answers -50 for it, and the plate has an object, so the slicer
-  // says the plate is too big for the bed. (Orca's --arrange 1 does not help:
-  // it arranges on the bed saved in the 3MF, not the loaded printer's. A
-  // request with move=1 re-centres the plate: test/container/move.test.ts.)
-  // The P1S is the control: the cube fits as designed, so it is sliced.
-  test("a plate laid out off a smaller printer's bed says it is too big", async () => {
+  // OrcaSlicer 2.5.0 answered -50 for it; 2.5.3 (OrcaSlicer PR 17897) puts the
+  // plate's objects in the middle of the loaded printer's bed itself and
+  // slices them, so the slicer never has to move the plate and leaves `moved`
+  // unset. (Orca's --arrange 1 would not help: it arranges on the bed saved
+  // in the 3MF. A plate Orca still refuses that fits the bed is moved by a
+  // request with move=1: test/container/move.test.ts.) The P1S is the control:
+  // the cube fits as designed, and both slices must weigh the same, so
+  // every object was kept.
+  test("a plate laid out off a smaller printer's bed is placed on it by Orca, keeping every object", async () => {
     const overhang = buildSliceable({
       plates: 1,
       filaments: 1,
@@ -71,12 +74,10 @@ describe("slicing in the image", () => {
       });
     const small = await post("Bambu Lab A1 mini 0.4 nozzle");
     expect(small.status).toBe(200);
-    const refused = slicerContract.sliceResult.parse(await small.json());
-    expect(refused.status).toBe("failed");
-    if (refused.status !== "failed") return;
-    expect(refused.code).toBe(-50);
-    expect(refused.reason).toBe("bed_too_small");
-    expect(refused.detail?.startsWith(TOO_BIG_DETAIL)).toBe(true);
+    const smallRaw = await small.json();
+    const placed = slicerContract.sliceResult.parse(smallRaw);
+    if (placed.status !== "ok") throw new Error(`A1 mini failed: ${JSON.stringify(smallRaw)}`);
+    expect("moved" in placed).toBe(false);
 
     const control = await post(PRINTERS[0]?.printer ?? "");
     expect(control.status).toBe(200);
@@ -85,12 +86,49 @@ describe("slicing in the image", () => {
     if (body.status !== "ok") throw new Error(`P1S failed: ${JSON.stringify(raw)}`);
     expect(body.timeSeconds).toBeGreaterThan(0);
     expect(body.weightGrams).toBeGreaterThan(0);
+    expect(placed.weightGrams).toBeCloseTo(body.weightGrams, 1);
+  });
+
+  // Two cubes 140 mm apart on a P1S plate: the one at x = 200 is off the A1
+  // mini's bed, the one at x = 60 is on it. OrcaSlicer 2.5.0 dropped the off-bed
+  // cube without a word and answered ok with half the plate's filament (3.73 g
+  // for 7.36 g). 2.5.3 centres both. This guards against Orca leaving objects
+  // out again: the weight must equal the P1S's slice of the same file.
+  test("two cubes with one off a smaller printer's bed are both kept", async () => {
+    const file = buildSliceable({
+      plates: 1,
+      filaments: 1,
+      cubeSize: 20,
+      cubes: [
+        { x: 200, y: 128, filament: 1 },
+        { x: 60, y: 128, filament: 1 },
+      ],
+    });
+    const post = (printer: string) =>
+      fetch(`${slicer.base}/v1/slice?printer=${encodeURIComponent(printer)}&plate=1`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: file,
+      });
+    const small = await post("Bambu Lab A1 mini 0.4 nozzle");
+    expect(small.status).toBe(200);
+    const smallRaw = await small.json();
+    const placed = slicerContract.sliceResult.parse(smallRaw);
+    if (placed.status !== "ok") throw new Error(`A1 mini failed: ${JSON.stringify(smallRaw)}`);
+    expect("moved" in placed).toBe(false);
+
+    const control = await post(PRINTERS[0]?.printer ?? "");
+    expect(control.status).toBe(200);
+    const raw = await control.json();
+    const body = slicerContract.sliceResult.parse(raw);
+    if (body.status !== "ok") throw new Error(`P1S failed: ${JSON.stringify(raw)}`);
+    expect(placed.weightGrams).toBeCloseTo(body.weightGrams, 1);
   });
 
   // A plate where only some objects fit. The A1 mini's bed is 180 mm: the
   // 20 mm cube fits it, the 200 mm slab (10 mm high) cannot. The answer must
   // be a refusal, so a plate where only some objects fit is never estimated
-  // as if it were whole. OrcaSlicer 2.5.2 may
+  // as if it were whole. OrcaSlicer may
   // answer -50 or -52 for it; both map to bed_too_small. Only "ok" fails.
   test("a plate where only some objects fit the bed is refused, never estimated", async () => {
     const partly = buildSliceable({

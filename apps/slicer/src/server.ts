@@ -1034,8 +1034,9 @@ export function createSlicer(config: SlicerConfig): Slicer {
       });
       let { run } = first;
       let result: SliceResult = first.result;
-      // A clean -50 on a plate that has objects: they sit off this printer's
-      // bed (a project laid out for a bigger one), so say the plate is too big.
+      // A clean -50 on a plate that has objects: they are wider or deeper than
+      // this printer's bed, or (seen with some multi-colour plates) Orca refused
+      // a plate that fits, so say the plate is too big.
       // When the caller asked (move=1), the plate is first moved to the middle
       // of the bed by the sandboxed worker and the moved copy sliced.
       if (
