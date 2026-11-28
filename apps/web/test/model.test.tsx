@@ -31,7 +31,9 @@
 // and only with a .3mf), each set of numbers labelled with where it came
 // from, the About tab rendering renderMarkdown (packages/makerworld) with the licence
 // note beside the licence, and the page CSS using only studio.css tokens.
-
+// The Layout line (issue #489): a moved estimate says so right after Process,
+// one that was not moved, and Bambu's own numbers, have none; the Spanish and
+// French strings of the line are checked through the translator.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createTranslator, messagesOf } from "@platehouse/i18n";
@@ -895,6 +897,7 @@ describe("each set of numbers says where it came from", () => {
       const layout = layoutTerm(plateItems()[0]);
       expect(layout?.nextElementSibling?.tagName).toBe("DD");
       expect(layout?.nextElementSibling?.textContent).toBe(MOVED_EN);
+      expect(terms).toContain("Process");
       expect(terms.indexOf("Layout")).toBe(terms.indexOf("Process") + 1);
     });
 
@@ -914,7 +917,7 @@ describe("each set of numbers says where it came from", () => {
       expect(layoutTerm(plateItems()[0])).toBeUndefined();
     });
 
-    test("the Layout line in Spanish and French", () => {
+    test("the catalogs have the Layout line in Spanish and French, read through the translator", () => {
       const es_ = createTranslator("es", messagesOf(es), messagesOf(en));
       expect(es_.t("model.numbers.layout")).toBe("Disposici\u00f3n");
       expect(es_.t("model.numbers.movedToBed")).toBe(
