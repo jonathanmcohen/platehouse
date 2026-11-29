@@ -658,6 +658,27 @@ describe("a run", () => {
     expect(await reconvert.pending()).toBe(true);
   });
 
+  test("a lease lost before a model is started stops before reading it, and says so", async () => {
+    const { rows, files, texts } = library();
+    const mem = memoryStore(rows, files);
+    const lost = new AbortController();
+    const store: ReconvertStore = {
+      ...mem.store,
+      exclusive: (name, fn) => mem.store.exclusive(name, () => fn(lost.signal)),
+    };
+    lost.abort();
+    const { readText } = reader(texts);
+    const logged: string[] = [];
+    const reconvert = createDescriptionReconvert({
+      store,
+      readText,
+      log: (line) => logged.push(line),
+    });
+    expect(await reconvert.run()).toBe(RECONVERT_PAUSED);
+    expect(readText).not.toHaveBeenCalled();
+    expect(logged.join("\n")).toContain("lost its lease; stopping");
+  });
+
   test("records the step with every count at 0 when there is nothing to check", async () => {
     const mem = memoryStore([], {});
     const reconvert = createDescriptionReconvert({

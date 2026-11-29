@@ -377,7 +377,7 @@ describe("a run", () => {
   test("does nothing and records nothing while another run holds the step", async () => {
     const old = await ingestMakerWorld(HTML);
     await asBefore011(old.modelId, BY_RC);
-    const held = await descriptionsRepo(env.db).exclusive(RECONVERT_STEP, async (_lost) =>
+    const held = await descriptionsRepo(env.db).exclusive(RECONVERT_STEP, async () =>
       reconvert().run.run(),
     );
     expect(held).toBeNull();
@@ -569,6 +569,10 @@ describe("a description found unproven", () => {
     await runToEnd(second.run);
     expect(second.read).toContain(m.fileId);
     expect(second.read).toContain(added.fileId);
+    expect(await unprovenMarker(m.modelId)).toEqual({
+      descriptionUnprovenFileId: added.fileId,
+      descriptionUnprovenSha256: descriptionSha256(BY_HAND),
+    });
   });
 
   test("is read again once its description changed", async () => {

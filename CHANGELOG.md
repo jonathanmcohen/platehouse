@@ -37,6 +37,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - Queueing estimates for a whole library no longer leaves waiting estimates with no job, or sends a second job for one, when the server stops or two passes overlap ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 - Saving My printers no longer fails after the list was saved when the job that queues the new printer's plates cannot be sent; the next check, within 10 minutes, queues them ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 - The wait shown after adding a printer counts the work already queued ahead of it ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
+- The MakerWorld description upgrade stops with time to spare when a lock renewal fails and the next one hangs, instead of only once the lock has run out ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 
 ### Security
 

@@ -121,14 +121,17 @@ export function descriptionsRepo(db: Kysely<DB>): ReconvertStore &
     // dropped connection or a connection pooler cannot hand the step to two
     // servers. The run renews the lease while it goes and stops after the
     // model it is on when it can no longer prove it holds it; a server that
-    // dies leaves a lease that runs out by itself.
+    // dies leaves a lease that runs out by itself. The lease is given up at
+    // its safe margin, renewMs before it would run out counted from the last
+    // renewal that worked, so the run is told to stop with that much time
+    // left before another server could take it.
     async exclusive(name, fn, options) {
       const holder = uuidv7();
       const leaseMs = options?.leaseMs ?? LEASE_MS;
       const renewMs = options?.renewMs ?? LEASE_RENEW_MS;
       // Elapsed time on this machine's own clock only, so it is no
       // comparison with the database's clock.
-      let sentAt = performance.now();
+      const takenAt = performance.now();
       const taken = await sql<{ holder: string }>`
         insert into upgrade_leases (name, holder, expires_at)
         values (${name}, ${holder}, now() + ${leaseMs} * interval '1 millisecond')
@@ -137,24 +140,29 @@ export function descriptionsRepo(db: Kysely<DB>): ReconvertStore &
           where upgrade_leases.expires_at < now()
         returning holder`.execute(db);
       if (taken.rows.length === 0) return null;
-      let lastRenewedAt = sentAt;
+      let lastRenewedAt = takenAt;
       const lost = new AbortController();
       let failures = 0;
       let renewing = false;
+      let ended = false;
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
       const renew = async () => {
-        // A renewal that hangs (a connection that died without telling us)
-        // never fails, so while one is in flight the lease is given up on
-        // when the last one that worked was sent so long ago that the lease
-        // is about to run out. One that failed and returned is tolerated: the
-        // next tick tries again, and only a second failure in a row gives up.
-        if (renewing) {
-          if (performance.now() - lastRenewedAt >= leaseMs - renewMs) lost.abort();
+        if (ended || lost.signal.aborted || renewing || retry !== undefined) return;
+        const sentAt = performance.now();
+        // A renewal due at or past the margin is not sent: its answer could
+        // only speak for a lease that may be someone else's by then.
+        const margin = lastRenewedAt + leaseMs - renewMs - sentAt;
+        if (margin <= 0) {
+          lost.abort();
           return;
         }
-        if (lost.signal.aborted) return;
         renewing = true;
-        sentAt = performance.now();
-        const sent = sentAt;
+        // A renewal that hangs (a connection that died without telling us)
+        // never fails, so the lease is given up when one is still unanswered
+        // at the margin.
+        deadline = setTimeout(() => lost.abort(), margin);
+        deadline.unref();
         try {
           const { rows } = await sql<{ holder: string }>`
             update upgrade_leases
@@ -162,12 +170,24 @@ export function descriptionsRepo(db: Kysely<DB>): ReconvertStore &
             where name = ${name} and holder = ${holder}
             returning holder`.execute(db);
           if (rows.length === 0) lost.abort();
-          else lastRenewedAt = sent;
+          else lastRenewedAt = sentAt;
           failures = 0;
         } catch {
+          // One failure is tried again soon, well before the next tick, so a
+          // retry that hangs still leaves time to stop before the margin; a
+          // second failure in a row gives up.
           failures += 1;
           if (failures >= 2) lost.abort();
+          else if (!ended && !lost.signal.aborted) {
+            retry = setTimeout(() => {
+              retry = undefined;
+              void renew();
+            }, renewMs / 4);
+            retry.unref();
+          }
         } finally {
+          clearTimeout(deadline);
+          deadline = undefined;
           renewing = false;
         }
       };
@@ -176,7 +196,10 @@ export function descriptionsRepo(db: Kysely<DB>): ReconvertStore &
       try {
         return await fn(lost.signal);
       } finally {
+        ended = true;
         clearInterval(timer);
+        clearTimeout(retry);
+        clearTimeout(deadline);
         // The run's own error is the one to report; a lease that cannot be
         // deleted runs out by itself.
         await sql`delete from upgrade_leases where name = ${name} and holder = ${holder}`
