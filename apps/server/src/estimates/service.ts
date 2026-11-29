@@ -300,6 +300,8 @@ export interface EstimatesDeps {
   jobOptions?: SliceJobOptions;
   /** SLICER_DOWN_WAIT when left out; the tests shorten it. */
   slicerDown?: SlicerDownWait;
+  /** Plates per bulk insert of the library queueing; BULK_BATCH when left out. The tests shrink it. */
+  bulkBatch?: number;
   log?: (line: string) => void;
 }
 

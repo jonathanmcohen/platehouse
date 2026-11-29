@@ -15,12 +15,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { SlicerTimeouts } from "@platehouse/slicer-contract";
 import { sql } from "kysely";
 import type { JobWithMetadata, PgBoss } from "pg-boss";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { createSlicerClient, type SlicerClient } from "../../../src/estimates/client.js";
 import { OTHER_PRINTER_LABEL } from "../../../src/estimates/display.js";
 import {
   createEstimates,
   type Estimates,
+  type EstimatesDeps,
   LEGACY_SANDBOX_OFF_KERNEL_DETAIL,
   libraryPlatesFor,
   MAX_MY_PRINTERS,
@@ -201,13 +202,13 @@ async function statusByPrinter(id: string) {
   return (await platehouseRows(id)).map((r) => [r.printerId, r.status]).sort(byPrinter);
 }
 
-beforeAll(async () => {
-  env = await startIngestEnv();
-  stub = await startSlicerStub();
-  boss = createBoss({ databaseUrl: env.url });
-  await boss.start();
-  slicer = createSlicerClient({ url: stub.url, plateSeconds: 5 });
-  estimates = createEstimates({
+/**
+ * The service's deps as the tests use them: the shared database, pg-boss and
+ * slicer client (so call it only after beforeAll has set them up), and a store
+ * that the outage flags above can break.
+ */
+function estimatesDeps(): EstimatesDeps {
+  return {
     db: env.db,
     boss,
     slicer,
@@ -225,7 +226,16 @@ beforeAll(async () => {
     // 30 s, with the app's 3 requeues before the plate fails.
     slicerDown: { waitMs: 2_000, pollMs: 100, requeues: 3 },
     log: (line) => logs.push(line),
-  });
+  };
+}
+
+beforeAll(async () => {
+  env = await startIngestEnv();
+  stub = await startSlicerStub();
+  boss = createBoss({ databaseUrl: env.url });
+  await boss.start();
+  slicer = createSlicerClient({ url: stub.url, plateSeconds: 5 });
+  estimates = createEstimates(estimatesDeps());
   await startQueues(boss, {
     ingestFile: (input) => env.ingest.ingestFile(input),
     purgeExpired: async () => ({ purged: [] }),
@@ -1207,10 +1217,14 @@ describe("My printers", () => {
     return jobs.filter((j) => ["created", "retry", "active"].includes(j.state));
   }
 
-  /** The ids of the platehouse estimates for these plates and this printer, in any status. */
+  /**
+   * The ids of the platehouse estimates for these plates and this printer, in
+   * any status; at one Orca version only when slicerVersion is given.
+   */
   async function estimateIdsOf(
     plateIds: readonly string[],
     printerId: string,
+    slicerVersion?: string,
   ): Promise<Set<string>> {
     if (plateIds.length === 0) return new Set();
     const rows = await env.db
@@ -1219,6 +1233,7 @@ describe("My printers", () => {
       .where("plateId", "in", [...plateIds])
       .where("source", "=", "platehouse")
       .where("printerId", "=", printerId)
+      .$if(slicerVersion !== undefined, (q) => q.where("slicerVersion", "=", slicerVersion ?? ""))
       .execute();
     return new Set(rows.map((r) => r.id));
   }
@@ -1254,9 +1269,37 @@ describe("My printers", () => {
     return id;
   }
 
+  /** A printer as the stub's menu lists it. */
+  function stubPrinter(id: string) {
+    const printer = STUB_PRINTERS.find((p) => p.id === id);
+    if (printer === undefined) throw new Error(`no ${id} in the stub's menu`);
+    return printer;
+  }
+
+  type BossInsert = PgBoss["insert"];
+
+  /**
+   * Hands boss.insert calls for the A1's slice jobs to onA1, with the real
+   * insert to call through to. Every other call, a poll queueing another
+   * printer's plates say, goes straight to the real insert. Restore the spy
+   * in finally.
+   */
+  function spyOnA1Insert(
+    onA1: (real: BossInsert, ...args: Parameters<BossInsert>) => ReturnType<BossInsert>,
+  ) {
+    const real: BossInsert = boss.insert.bind(boss);
+    return vi.spyOn(boss, "insert").mockImplementation((name, jobs, options) => {
+      const first = jobs[0]?.data as { printerId?: unknown } | undefined;
+      return first?.printerId === A1 ? onA1(real, name, jobs, options) : real(name, jobs, options);
+    });
+  }
+
   test("queueing a library for a printer makes one estimate and one job per plate, and twice queues nothing more", async () => {
     await upload({ plates: 3 });
     await drain();
+    // Listed, so a worker that claims one of its jobs keeps the estimate:
+    // a slice job for a printer outside My printers deletes its estimate.
+    await env.repos.settings.savePrinters({ printers: [P1S, A1], defaultId: P1S });
     const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
     const printer = (await slicer.profiles()).printers.find((p) => p.id === A1);
     if (printer === undefined) throw new Error("no A1 in the stub's menu");
@@ -1266,20 +1309,32 @@ describe("My printers", () => {
     try {
       expect(await estimates.queueLibraryFor(printer, orca)).toBe(expected);
       expect(await estimates.queueLibraryFor(printer, orca)).toBe(0);
+      const { rows } = await sql<{ id: string }>`
+        select id from estimates
+        where source = 'platehouse' and printer_id = ${A1} and slicer_version = ${orca}
+          and status in ('pending', 'running')
+      `.execute(env.db);
+      const made = new Set(rows.map((r) => r.id));
+      expect(made.size).toBe(expected);
       const jobs = (await liveJobs()).filter((j) => j.data.printerId === A1);
-      expect(jobs).toHaveLength(expected);
-      expect(new Set(jobs.map((j) => j.data.estimateId)).size).toBe(expected);
+      expect(new Set(jobs.map((j) => j.data.estimateId))).toEqual(made);
+      expect(jobs.every((j) => made.has(j.data.estimateId))).toBe(true);
       expect(jobs.every((j) => j.priority === SLICE_PRIORITY.library)).toBe(true);
-      // The same expiry the one-job path (sendSlice) gives.
+      // The same retries and expiry the one-job path (sendSlice) gives.
       const probe = await upload({ plates: 1 });
       await estimates.enqueueFile(probe.fileId);
       const single = (await liveJobs()).find(
         (j) => j.data.printerId !== A1 && j.priority === SLICE_PRIORITY.waiting,
       );
-      expect(single).toBeDefined();
-      expect(new Set(jobs.map((j) => j.expireInSeconds))).toEqual(
-        new Set([single?.expireInSeconds]),
-      );
+      if (single === undefined) throw new Error("no single-plate job queued");
+      const policy = (j: typeof single) => ({
+        retryLimit: j.retryLimit,
+        retryDelay: j.retryDelay,
+        retryBackoff: j.retryBackoff,
+        retryDelayMax: j.retryDelayMax,
+        expireInSeconds: j.expireInSeconds,
+      });
+      for (const job of jobs) expect(policy(job)).toEqual(policy(single));
     } finally {
       held.release();
     }
@@ -1292,8 +1347,10 @@ describe("My printers", () => {
     const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
     const plate = plates[0];
     if (plate === undefined) throw new Error("no plate");
-    // What a crash between the bulk insert of estimates and of their jobs
-    // leaves: the plate's P1S estimate pending, with no job anywhere.
+    // A pending estimate whose job is gone: what a single-plate queueing
+    // whose send failed, or a server stopped mid-slice, still leaves. Bulk
+    // queueing no longer can. Here the plate's P1S estimate is pending, with
+    // no job anywhere.
     await sql`delete from estimates where plate_id = ${plate.id} and source = 'platehouse'`.execute(
       env.db,
     );
@@ -1309,8 +1366,125 @@ describe("My printers", () => {
     const held = stub.hold();
     try {
       await estimates.pollOrca();
-      const jobs = (await liveJobs()).filter((j) => j.data.estimateId === orphan.id);
-      expect(jobs).toHaveLength(1);
+      const slices = (await liveJobs()).filter(
+        (j) => (j.data as { kind?: unknown }).kind === SLICE_JOB_KIND,
+      );
+      expect(slices.filter((j) => j.data.estimateId === orphan.id).length).toBeGreaterThanOrEqual(
+        1,
+      );
+      expect(slices.every((j) => j.data.estimateId === orphan.id)).toBe(true);
+    } finally {
+      held.release();
+    }
+    await drain();
+  });
+
+  test("a batch whose jobs cannot be inserted leaves none of its estimates", async () => {
+    const { plates } = await upload({ plates: 2 });
+    await drain();
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    const insert = spyOnA1Insert(async () => {
+      throw new Error("synthetic: insert failed");
+    });
+    try {
+      await expect(estimates.queueLibraryFor(stubPrinter(A1), orca)).rejects.toThrow(
+        "synthetic: insert failed",
+      );
+      const made = await estimateIdsOf(
+        plates.map((p) => p.id),
+        A1,
+      );
+      expect(made.size).toBe(0);
+    } finally {
+      insert.mockRestore();
+      // A poll queues again any estimate left without a job, so a failure
+      // here does not leave the drain below waiting on it.
+      await estimates.pollOrca();
+    }
+    await drain();
+  });
+
+  test("while a batch's jobs are being inserted, no other connection sees its estimates", async () => {
+    await upload({ plates: 2 });
+    await drain();
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    const expected = await unestimated(A1);
+    // The plates the one batch takes, read before it makes their estimates.
+    const batch = await libraryPlatesFor(env.db, stubPrinter(A1), orca);
+    let seen = -1;
+    let options: Parameters<BossInsert>[2];
+    // The hook must not poll: the poll's own library queueing would wait on
+    // the open batch's rows, and the batch on the hook.
+    const insert = spyOnA1Insert(async (real, name, jobs, opts) => {
+      options = opts;
+      seen = (await estimateIdsOf(batch, A1, orca)).size;
+      return real(name, jobs, opts);
+    });
+    try {
+      expect(await estimates.queueLibraryFor(stubPrinter(A1), orca)).toBe(expected);
+      expect(seen).toBe(0);
+      expect(options?.db).toBeDefined();
+    } finally {
+      insert.mockRestore();
+    }
+    await drain();
+  });
+
+  test("a library of several batches keeps the batches before the one that fails", async () => {
+    await upload({ plates: 5 });
+    await drain();
+    // Listed, and the stub held, so the first A1 job waits at the slicer and
+    // every estimate and job counted below is still there (see the bulk test).
+    await env.repos.settings.savePrinters({ printers: [P1S, A1], defaultId: P1S });
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    const inBatches = createEstimates({ ...estimatesDeps(), bulkBatch: 2 });
+    // The whole library is queued oldest first, so the first batch is the
+    // two oldest plates without an A1 estimate, not necessarily this test's.
+    const order = await libraryPlatesFor(env.db, stubPrinter(A1), orca);
+    expect(order.length).toBeGreaterThanOrEqual(5);
+    let a1Inserts = 0;
+    const insert = spyOnA1Insert(async (real, name, jobs, opts) => {
+      a1Inserts += 1;
+      if (a1Inserts === 2) throw new Error("synthetic: insert failed");
+      return real(name, jobs, opts);
+    });
+    const held = stub.hold();
+    try {
+      await expect(inBatches.queueLibraryFor(stubPrinter(A1), orca)).rejects.toThrow(
+        "synthetic: insert failed",
+      );
+      const kept = await estimateIdsOf(order.slice(0, 2), A1, orca);
+      expect(kept.size).toBe(2);
+      const live = new Set((await liveJobs()).map((j) => j.data.estimateId));
+      expect([...kept].filter((id) => !live.has(id))).toEqual([]);
+      expect((await estimateIdsOf(order.slice(2), A1, orca)).size).toBe(0);
+    } finally {
+      insert.mockRestore();
+      held.release();
+    }
+    await drain();
+  });
+
+  test("two passes at once for the same printer queue each plate once", async () => {
+    await upload({ plates: 3 });
+    await drain();
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    const expected = await unestimated(A1);
+    // Listed, and the stub held, as in the test above.
+    await env.repos.settings.savePrinters({ printers: [P1S, A1], defaultId: P1S });
+    const order = await libraryPlatesFor(env.db, stubPrinter(A1), orca);
+    const held = stub.hold();
+    try {
+      const [a, b] = await Promise.all([
+        estimates.queueLibraryFor(stubPrinter(A1), orca),
+        estimates.queueLibraryFor(stubPrinter(A1), orca),
+      ]);
+      expect(a + b).toBe(expected);
+      const made = await estimateIdsOf(order, A1, orca);
+      expect(made.size).toBe(expected);
+      const jobs = (await liveJobs()).filter((j) => made.has(j.data.estimateId));
+      expect(jobs).toHaveLength(expected);
+      expect(new Set(jobs.map((j) => j.data.estimateId)).size).toBe(expected);
     } finally {
       held.release();
     }
