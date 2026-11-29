@@ -64,7 +64,13 @@ function timeouts(): number {
 
 /** Everything start() began is gone after the abort rejected it. */
 async function expectUnwound(abort: AbortController, timeoutsBefore: number): Promise<void> {
-  await expect(start(env.config, { signal: abort.signal })).rejects.toBe(abort.signal.reason);
+  // The reason exists only once the hook has aborted, so it is read after start() settles.
+  const rejection = await start(env.config, { signal: abort.signal }).then(
+    () => undefined,
+    (error: unknown) => ({ error }),
+  );
+  expect(rejection).toBeDefined();
+  expect(rejection?.error).toBe(abort.signal.reason);
   expect(stoppedEmitted).toBe(true);
   expect(await instance?.getWipData({ includeInternal: true })).toEqual([]);
   expect(
