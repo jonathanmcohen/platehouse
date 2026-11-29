@@ -80,7 +80,7 @@ import {
   type Platehouse,
   type PlatehouseModel,
 } from "./platehouse.js";
-import { normaliseAllowedHost } from "./private-host.js";
+import { type AllowedHost, type AllowedHostRefusal, parseAllowedHost } from "./private-host.js";
 import { cleanText, createRedactor, type Redactor } from "./redact.js";
 import {
   exitCode,
@@ -522,7 +522,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
 
     // Hosts a download redirect may go to though they are private: every
     // flag and every entry of the variable.
-    const allowRedirectHosts: string[] = [];
+    const allowRedirectHosts: AllowedHost[] = [];
     const fromEnvHosts = (options.env.MANYFOLD_ALLOW_REDIRECT_HOSTS ?? "").trim();
     const redirectEntries = [
       ...args.allowRedirect.map((value) => ({ value, source: "--allow-redirect-host" })),
@@ -534,14 +534,29 @@ export async function run(options: RunOptions): Promise<RunResult> {
           source: "MANYFOLD_ALLOW_REDIRECT_HOSTS",
         })),
     ];
+    // Each message names the flag or variable, never the value.
+    const refusals: Record<AllowedHostRefusal, string> = {
+      malformed: "takes a host name or address, or host:port, with no scheme or path",
+      port: "takes a port from 1 to 65535, in digits",
+      local: "cannot allow a loopback, link-local or unspecified address",
+      wildcard: "takes one host, with no wildcard",
+      brackets: "takes brackets only around an IPv6 address",
+    };
     let badHost = false;
     for (const { value, source } of redirectEntries) {
-      const host = normaliseAllowedHost(value);
-      if (host === null) {
-        err(`${source} takes a host name or address, with no scheme, port or path`);
+      // The variable is split on commas above; a comma in a flag is a
+      // mistake, so say how to give several hosts.
+      if (source === "--allow-redirect-host" && value.includes(",")) {
+        err("--allow-redirect-host takes one host; repeat the flag for each host");
+        badHost = true;
+        continue;
+      }
+      const allowed = parseAllowedHost(value);
+      if ("refused" in allowed) {
+        err(`${source} ${refusals[allowed.refused]}`);
         badHost = true;
       } else {
-        allowRedirectHosts.push(host);
+        allowRedirectHosts.push(allowed);
       }
     }
     if (badHost) {

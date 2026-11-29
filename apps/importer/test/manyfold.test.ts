@@ -5,6 +5,7 @@
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { signedQueryValues } from "../src/manyfold.js";
+import { isPrivateHost } from "../src/private-host.js";
 import {
   ENV,
   MANYFOLD,
@@ -610,7 +611,7 @@ describe("file downloads", () => {
       const s = setup(library());
       const auth: Array<string | null> = [];
       server.use(lan("https://192.168.1.20:9000/x"), lanStore("https://192.168.1.20:9000", auth));
-      const r = await s.run(["--apply", "--allow-redirect-host", "192.168.1.20"]);
+      const r = await s.run(["--apply", "--allow-redirect-host", "192.168.1.20:9000"]);
       expect(r.code).toBe(0);
       expect(auth).toEqual([null]);
     });
@@ -649,24 +650,141 @@ describe("file downloads", () => {
       expect(auth).toEqual([null]);
     });
 
-    it.each([["https://minio"], ["minio:9000"], ["a..b"]])(
-      "refuses %j at start-up with exit 2",
-      async (entry) => {
-        const s = setup(library());
-        const r = await s.run(["--allow-redirect-host", entry]);
-        expect(r.code).toBe(2);
-        expect(r.stderr).toContain(
-          "--allow-redirect-host takes a host name or address, with no scheme, port or path",
-        );
-        expect(s.manyfold.tokenRequests).toHaveLength(0);
-      },
-    );
+    it.each([
+      [
+        "https://minio",
+        "--allow-redirect-host takes a host name or address, or host:port, with no scheme or path",
+      ],
+      ["minio:0", "--allow-redirect-host takes a port from 1 to 65535, in digits"],
+      [
+        "a..b",
+        "--allow-redirect-host takes a host name or address, or host:port, with no scheme or path",
+      ],
+    ])("refuses %j at start-up with exit 2", async (entry, message) => {
+      const s = setup(library());
+      const r = await s.run(["--allow-redirect-host", entry]);
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain(message);
+      expect(s.manyfold.tokenRequests).toHaveLength(0);
+    });
 
     it("refuses a bad MANYFOLD_ALLOW_REDIRECT_HOSTS entry with exit 2, naming the variable", async () => {
       const s = setup(library());
-      const r = await s.run([], { ...ENV, MANYFOLD_ALLOW_REDIRECT_HOSTS: "ok.lan,minio:9000" });
+      const r = await s.run([], { ...ENV, MANYFOLD_ALLOW_REDIRECT_HOSTS: "ok.lan,minio:65536" });
       expect(r.code).toBe(2);
-      expect(r.stderr.join("\n")).toContain("MANYFOLD_ALLOW_REDIRECT_HOSTS takes a host name");
+      expect(r.stderr.join("\n")).toContain(
+        "MANYFOLD_ALLOW_REDIRECT_HOSTS takes a port from 1 to 65535, in digits",
+      );
+    });
+
+    it("an entry with no port follows only port 443", async () => {
+      expect(isPrivateHost("minio")).toBe(true);
+      const allowed = setup(library());
+      const auth: Array<string | null> = [];
+      server.use(lan("https://minio/x"), lanStore("https://minio", auth));
+      const r = await allowed.run(["--apply", "--allow-redirect-host", "minio"]);
+      expect(r.code).toBe(0);
+      expect(auth).toEqual([null]);
+
+      const other = setup(library());
+      server.use(lan("https://minio:9000/x"));
+      const refused = await other.run(["--apply", "--allow-redirect-host", "minio"]);
+      const m3 = refused.report?.models.find((m) => m.manyfoldId === "m3");
+      expect(m3?.files[0]?.status).toBe("failed");
+      expect(m3?.files[0]?.reason).toContain("to minio:9000");
+      expect(seen.some((x) => x.url.startsWith("https://minio:9000"))).toBe(false);
+    });
+
+    it("an entry with a port follows only that port", async () => {
+      expect(isPrivateHost("minio")).toBe(true);
+      const allowed = setup(library());
+      const auth: Array<string | null> = [];
+      server.use(lan("https://minio:9000/x"), lanStore("https://minio:9000", auth));
+      const r = await allowed.run(["--apply", "--allow-redirect-host", "minio:9000"]);
+      expect(r.code).toBe(0);
+      expect(auth).toEqual([null]);
+
+      const other = setup(library());
+      server.use(lan("https://minio/x"));
+      const refused = await other.run(["--apply", "--allow-redirect-host", "minio:9000"]);
+      const m3 = refused.report?.models.find((m) => m.manyfoldId === "m3");
+      expect(m3?.files[0]?.status).toBe("failed");
+      expect(m3?.files[0]?.reason).toContain("to minio;");
+      expect(seen.some((x) => x.url.startsWith("https://minio/"))).toBe(false);
+    });
+
+    it("an entry for port 443 follows the URL with or without :443", async () => {
+      expect(isPrivateHost("minio")).toBe(true);
+      for (const target of ["https://minio:443/x", "https://minio/x"]) {
+        const s = setup(library());
+        const auth: Array<string | null> = [];
+        server.use(lan(target), lanStore("https://minio", auth));
+        const r = await s.run(["--apply", "--allow-redirect-host", "minio:443"]);
+        expect(r.code).toBe(0);
+        expect(auth).toEqual([null]);
+      }
+    });
+
+    it("an IPv6 entry with a port follows its redirect", async () => {
+      const s = setup(library());
+      const auth: Array<string | null> = [];
+      server.use(lan("https://[fd00::1]:9000/x"), lanStore("https://[fd00::1]:9000", auth));
+      const r = await s.run(["--apply", "--allow-redirect-host", "[fd00::1]:9000"]);
+      expect(r.code).toBe(0);
+      expect(auth).toEqual([null]);
+    });
+
+    it("the variable still takes several entries", async () => {
+      expect(isPrivateHost("a")).toBe(true);
+      expect(isPrivateHost("b")).toBe(true);
+      for (const [target, origin] of [
+        ["https://a:9000/x", "https://a:9000"],
+        ["https://b/x", "https://b"],
+      ] as const) {
+        const s = setup(library());
+        const auth: Array<string | null> = [];
+        server.use(lan(target), lanStore(origin, auth));
+        const r = await s.run(["--apply"], { ...ENV, MANYFOLD_ALLOW_REDIRECT_HOSTS: "a:9000,b" });
+        expect(r.code).toBe(0);
+        expect(auth).toEqual([null]);
+      }
+    });
+
+    it.each([
+      ["127.1", "--allow-redirect-host cannot allow a loopback, link-local or unspecified address"],
+      ["[minio.lan]", "--allow-redirect-host takes brackets only around an IPv6 address"],
+      ["*.lan", "--allow-redirect-host takes one host, with no wildcard"],
+      ["minio.lan:0", "--allow-redirect-host takes a port from 1 to 65535, in digits"],
+    ])("refuses %j at start-up, naming the flag and not the value", async (entry, message) => {
+      const s = setup(library());
+      const r = await s.run(["--allow-redirect-host", entry]);
+      expect(r.code).toBe(2);
+      expect(r.stderr.join("\n")).toContain(message);
+      expect(r.stderr.join("\n")).not.toContain(entry);
+      expect(s.manyfold.tokenRequests).toHaveLength(0);
+    });
+
+    it("refuses a comma in the flag, saying to repeat it", async () => {
+      const s = setup(library());
+      const r = await s.run(["--allow-redirect-host", "a.lan,b.lan"]);
+      expect(r.code).toBe(2);
+      expect(r.stderr.join("\n")).toContain("repeat the flag for each host");
+    });
+
+    it("a port-qualified entry for Manyfold's own host sends nothing to another port", async () => {
+      const s = setup(library());
+      server.use(lan("https://manyfold.example.test:8443/x"));
+      const r = await s.run(["--apply", "--allow-redirect-host", "manyfold.example.test:8443"]);
+      const m3 = r.report?.models.find((m) => m.manyfoldId === "m3");
+      expect(m3?.files[0]?.status).toBe("failed");
+      expect(seen.some((x) => new URL(x.url).port === "8443")).toBe(false);
+      expect(
+        seen.some(
+          (x) =>
+            new URL(x.url).origin !== MANYFOLD &&
+            (x.authorization ?? "").includes(s.manyfold.accessToken),
+        ),
+      ).toBe(false);
     });
   });
 
