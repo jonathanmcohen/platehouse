@@ -1021,7 +1021,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         log(
-          `could not send the poll that queues the plates of ${added.map((p) => p.id).join(", ")}: ${message}; the next scheduled poll queues them`,
+          `could not send the poll that queues the plates of ${added.map((p) => p.id).join(", ")}: ${message}; the next scheduled poll, within 10 minutes, queues them`,
         );
       }
       // The wait is about: this save's own plates come after the slices and
