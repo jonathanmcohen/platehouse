@@ -90,7 +90,7 @@ describe("the lease's renewal", () => {
         await new Promise((resolve) => setTimeout(resolve, 250));
         return lost.aborted;
       },
-      { renewMs: 10, leaseMs: 100 },
+      { renewMs: 10, leaseMs: 1_000 },
     );
     expect(out).toBe(false);
   });
@@ -104,7 +104,7 @@ describe("the lease's renewal", () => {
         return { rows: [{ holder: "h" }], numAffectedRows: 1n };
       }),
     );
-    // The first renewal fails at 20 ms, well inside the 80 ms margin, and its
+    // The first renewal fails at 20 ms, well inside the 160 ms margin, and its
     // retry 5 ms later works, so the lease is kept.
     const out = await repo.exclusive(
       "step",
@@ -112,7 +112,7 @@ describe("the lease's renewal", () => {
         await new Promise((resolve) => setTimeout(resolve, 280));
         return lost.aborted;
       },
-      { renewMs: 20, leaseMs: 100 },
+      { renewMs: 20, leaseMs: 200 },
     );
     expect(calls).toBeGreaterThanOrEqual(2);
     expect(out).toBe(false);

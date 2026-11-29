@@ -62,11 +62,20 @@ function timeouts(): number {
   return process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
 }
 
-/** Everything start() began is gone after the abort rejected it. */
+/**
+ * Everything start() began is gone after the abort rejected it. The checks
+ * have limits: the Timeout count is a net figure, so an unrelated timer that
+ * expires during the 5 s window can mask a leaked one, and the connection
+ * check only holds while that window stays under pg's 10 s idle timeout.
+ */
 async function expectUnwound(abort: AbortController, timeoutsBefore: number): Promise<void> {
   // The reason exists only once the hook has aborted, so it is read after start() settles.
   const rejection = await start(env.config, { signal: abort.signal }).then(
-    () => undefined,
+    async (server) => {
+      // A missed abort: stop what started, so it cannot leak into later tests.
+      await server.stop();
+      return undefined;
+    },
     (error: unknown) => ({ error }),
   );
   expect(rejection).toBeDefined();
@@ -99,12 +108,14 @@ describe("a stop during start-up", () => {
 
   test("a stop just after the queues start unwinds cleanly", async () => {
     const abort = new AbortController();
+    let workersRunning: number | undefined;
     hooks.afterQueuesStart = async () => {
-      // The queues' workers are running, so the stop has something to wait for.
-      expect((await instance?.getWipData())?.length).toBeGreaterThan(0);
+      workersRunning = (await instance?.getWipData())?.length;
       abort.abort();
     };
     const before = timeouts();
     await expectUnwound(abort, before);
+    // The queues' workers were running, so the stop had something to wait for.
+    expect(workersRunning).toBeGreaterThan(0);
   }, 60_000);
 });

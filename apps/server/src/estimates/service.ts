@@ -1514,6 +1514,9 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
    * one slicing now included.
    */
   async function recoverLost(): Promise<void> {
+    // Read the estimates before the jobs. queueLibraryFor commits a batch's
+    // estimates and jobs together, so this order never shows estimates without
+    // their jobs; reading jobs first would, and a duplicate job would be sent.
     const waiting = await db
       .selectFrom("estimates")
       .selectAll()

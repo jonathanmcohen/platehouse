@@ -1317,6 +1317,7 @@ describe("My printers", () => {
       expect(made.size).toBe(expected);
       const jobs = (await liveJobs()).filter((j) => j.data.printerId === A1);
       expect(new Set(jobs.map((j) => j.data.estimateId))).toEqual(made);
+      expect(jobs).toHaveLength(made.size);
       expect(jobs.every((j) => made.has(j.data.estimateId))).toBe(true);
       expect(jobs.every((j) => j.priority === SLICE_PRIORITY.library)).toBe(true);
       // The same retries and expiry the one-job path (sendSlice) gives.
@@ -1821,13 +1822,9 @@ describe("My printers", () => {
       expect(saved.added[0]).toBeDefined();
       expect(saved.added[0]?.printerId).toBe(X1C);
       expect((await env.repos.settings.get()).myPrinters).toEqual([P1S, X1C]);
-      expect(
-        logs.some(
-          (line) =>
-            line.includes(`could not send the poll that queues the plates of ${X1C}`) &&
-            line.includes("synthetic: send failed"),
-        ),
-      ).toBe(true);
+      expect(logs).toContain(
+        `could not send the poll that queues the plates of ${X1C}: synthetic: send failed; the next scheduled poll, within 10 minutes, queues them`,
+      );
     } finally {
       send.mockRestore();
     }
