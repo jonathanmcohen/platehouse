@@ -1806,6 +1806,71 @@ describe("My printers", () => {
     expect(stub.calls.length).toBeGreaterThanOrEqual(first + queued - 1);
   });
 
+  test("a save whose poll cannot be sent still saves the list and answers", async () => {
+    await upload({ plates: 1 });
+    await drain();
+    logs.length = 0;
+    const realSend = boss.send.bind(boss) as (...args: unknown[]) => Promise<string | null>;
+    const send = vi
+      .spyOn(boss, "send")
+      .mockImplementation(((...args: unknown[]) =>
+        args[0] === QUEUE.maintenance
+          ? Promise.reject(new Error("synthetic: send failed"))
+          : realSend(...args)) as unknown as PgBoss["send"]);
+    try {
+      const saved = await estimates.savePrinters({ printers: [P1S, X1C], defaultId: P1S });
+      expect(saved.added[0]).toBeDefined();
+      expect(saved.added[0]?.printerId).toBe(X1C);
+      expect((await env.repos.settings.get()).myPrinters).toEqual([P1S, X1C]);
+      expect(
+        logs.some(
+          (line) =>
+            line.includes(`could not send the poll that queues the plates of ${X1C}`) &&
+            line.includes("synthetic: send failed"),
+        ),
+      ).toBe(true);
+    } finally {
+      send.mockRestore();
+    }
+    // The next scheduled poll queues what the failed send did not.
+    await estimates.pollOrca();
+    await drain();
+  });
+
+  test("the wait for an added printer counts the slices and renders already queued", async () => {
+    await drain();
+    const held = stub.hold();
+    try {
+      const { plates } = await upload({ plates: 3 });
+      const plateIds = plates.map((p) => p.id);
+      await until(
+        async () =>
+          (
+            await env.db
+              .selectFrom("estimates")
+              .select("id")
+              .where("status", "=", "running")
+              .execute()
+          ).length,
+        (n) => n === 1,
+      );
+      await until(
+        async () => (await queuedEstimateIds(P1S, await estimateIdsOf(plateIds, P1S))).size,
+        (n) => n === 2,
+      );
+      expect(await boss.send(QUEUE.slicer, { kind: RENDER_KIND })).not.toBeNull();
+      const saved = await estimates.savePrinters({ printers: [P1S, X1C], defaultId: P1S });
+      const added = saved.added[0];
+      expect(added).toBeDefined();
+      const queued = added?.queued ?? 0;
+      // One slice running, two queued slices and the render ahead, then its own plates.
+      expect(added?.through).toBe(1 + 3 + queued);
+    } finally {
+      held.release();
+    }
+    await drain();
+  });
+
   test("removing a printer stops its pending work, and its finished numbers stay", async () => {
     await estimates.savePrinters({ printers: [P1S, A1], defaultId: P1S });
     await estimates.pollOrca();
