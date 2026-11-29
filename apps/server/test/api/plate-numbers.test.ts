@@ -196,6 +196,22 @@ describe("the Public API v1's plate numbers", () => {
     }
   });
 
+  test("plates of several files that come back interleaved keep each file's plates in their order", async () => {
+    const interleaved = Array.from({ length: PLATES_PER_FILE }, (_, j) =>
+      FILES.map((f) => PLATES.filter((p) => p.file_id === f.id)[j]),
+    )
+      .flat()
+      .filter((p): p is (typeof PLATES)[number] => p !== undefined);
+    const { library } = countedLibrary(interleaved);
+    const model = await library.getModel(MODEL_ID);
+    expect(model?.files).toHaveLength(FILE_COUNT);
+    for (const file of model?.files ?? []) {
+      expect(file.plates.map((p) => p.id)).toEqual(
+        PLATES.filter((p) => p.file_id === file.id).map((p) => p.id),
+      );
+    }
+  });
+
   test("a file reads the display context once and looks up its plates in one call", async () => {
     const { library, seen } = countedLibrary();
     const file = await library.getFile(FILES[0]?.id ?? "");

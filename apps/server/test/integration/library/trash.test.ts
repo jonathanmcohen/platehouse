@@ -9,7 +9,7 @@ import type { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { registerOrganiseApi } from "../../../src/app-api/organise.js";
 import { uuidv7 } from "../../../src/db/ids.js";
-import { createBoss } from "../../../src/jobs/boss.js";
+import { BOSS_JOB, createBoss } from "../../../src/jobs/boss.js";
 import { ON_DEMAND_TASKS, QUEUE, queueSettings } from "../../../src/jobs/queues.js";
 import { createCollections } from "../../../src/library/collections.js";
 import { createRename } from "../../../src/library/rename.js";
@@ -23,7 +23,6 @@ import {
   type PurgeStore,
   TRASH_RETENTION_DAYS,
 } from "../../../src/library/trash.js";
-import { BOSS_JOB } from "../../../src/repos/activity.js";
 import { modelsRepo } from "../../../src/repos/models.js";
 import { StoreUnavailable } from "../../../src/storage/s3.js";
 import {

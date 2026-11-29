@@ -43,9 +43,8 @@ import {
   type SlicerSnapshot,
 } from "../../../src/estimates/slicer-state.js";
 import type { IngestInput, IngestResult } from "../../../src/ingest/ingest.js";
-import { createBoss } from "../../../src/jobs/boss.js";
+import { BOSS_JOB, createBoss } from "../../../src/jobs/boss.js";
 import { MAINTENANCE_TASKS, QUEUE, type SlicerJob, startQueues } from "../../../src/jobs/queues.js";
-import { BOSS_JOB } from "../../../src/repos/activity.js";
 import { StoreUnavailable } from "../../../src/storage/s3.js";
 import {
   type SlicerStub,

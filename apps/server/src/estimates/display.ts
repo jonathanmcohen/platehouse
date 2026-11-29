@@ -258,6 +258,10 @@ export async function plateNumbersMany(
       "createdAt",
       "finishedAt",
     ])
+    // any(array) binds one parameter however many ids there are. An in (...)
+    // list would bind one per id, change the statement text with every page
+    // size, and run into Postgres's limit of 65,535 parameters. The same goes
+    // for the filament query below.
     .where("plateId", "=", sql<string>`any(${valid}::uuid[])`)
     .orderBy("plateId")
     .orderBy("createdAt", "desc")

@@ -394,7 +394,13 @@ describe("the preview backfill (issue #316)", () => {
       if (hold) held = id;
       return id;
     };
-    const queue: DerivedDeps["queue"] = { send, findJobs: env.boss.findJobs.bind(env.boss) };
+    // Every check for a queued backfill picture is recorded with its options.
+    const finds: unknown[] = [];
+    const findJobs = (async (...args: unknown[]) => {
+      finds.push(args[1]);
+      return (env.boss.findJobs as (...a: unknown[]) => Promise<unknown>)(...args);
+    }) as PgBoss["findJobs"];
+    const queue: DerivedDeps["queue"] = { send, findJobs };
     const batched = createDerived({
       db: env.db,
       store: env.store,
@@ -409,6 +415,12 @@ describe("the preview backfill (issue #316)", () => {
 
     const run = await batched.backfillPreviews(later());
     expect(run.queued).toEqual([a.fileId, b.fileId]);
+    // A check for a queued backfill picture reads one job at most.
+    const backfillFinds = finds.filter(
+      (o) => (o as { data?: { backfill?: boolean } }).data?.backfill === true,
+    );
+    expect(backfillFinds.length).toBeGreaterThan(0);
+    for (const o of backfillFinds) expect(o).toMatchObject({ limit: 1 });
     // The second picture completes while the first stays queued.
     await settledFile(env, b.fileId);
     // The worker sends the next batch within a poll (0.5s) of the picture

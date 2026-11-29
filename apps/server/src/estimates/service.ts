@@ -80,7 +80,7 @@ import type { JobWithMetadata, PgBoss } from "pg-boss";
 import { isUuid, uuidv7 } from "../db/ids.js";
 import { inTransaction } from "../db/kysely.js";
 import type { DB } from "../db/types.js";
-import { bossDb } from "../jobs/boss.js";
+import { BOSS_JOB, bossDb } from "../jobs/boss.js";
 import {
   MAINTENANCE_TASKS,
   QUEUE,
@@ -88,7 +88,6 @@ import {
   type SlicerJob,
   type SlicerJobHandlers,
 } from "../jobs/queues.js";
-import { BOSS_JOB } from "../repos/activity.js";
 import type { Estimate } from "../repos/estimates.js";
 import { createRepos, type Repos } from "../repos/index.js";
 import { PrintersChanged } from "../repos/settings.js";
