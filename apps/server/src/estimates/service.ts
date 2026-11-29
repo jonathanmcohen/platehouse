@@ -80,6 +80,7 @@ import type { JobWithMetadata, PgBoss } from "pg-boss";
 import { isUuid, uuidv7 } from "../db/ids.js";
 import { inTransaction } from "../db/kysely.js";
 import type { DB } from "../db/types.js";
+import { bossDb } from "../jobs/boss.js";
 import {
   MAINTENANCE_TASKS,
   QUEUE,
@@ -790,38 +791,46 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
    * Queues every live plate that has no estimate for printer and orca;
    * returns how many. In bulk: a batch of pending estimates in one insert,
    * then their jobs in one insert, so a library of thousands is a few
-   * statements rather than several per plate. A crash between the two leaves
-   * pending estimates with no job, which recoverLost (run by every poll)
-   * sends again. A plate that another run made an estimate for meanwhile is
-   * skipped by the insert's conflict, so it is queued once.
+   * statements rather than several per plate. A batch's estimates and their
+   * jobs commit together, in one transaction, so neither a crash nor an
+   * overlapping poll's recoverLost ever sees a batch's estimates without
+   * jobs. A pass that tries the same plates meanwhile waits on the unique
+   * key, then skips them, so each plate is queued once. There is one
+   * transaction per batch, so a large library never holds one long
+   * transaction. Rejects when a batch fails, with the batches before it
+   * committed.
    */
   async function queueLibraryFor(printer: Printer, orca: string): Promise<number> {
     const plateIds = await libraryPlatesFor(db, printer, orca);
     if (plateIds.length === 0) return 0;
     const { timeouts } = await slicerState.current();
     const plan = slicePlan(timeouts);
+    const batchSize = deps.bulkBatch ?? BULK_BATCH;
     let queued = 0;
-    for (let i = 0; i < plateIds.length; i += BULK_BATCH) {
-      const batch = plateIds.slice(i, i + BULK_BATCH);
-      const { rows } = await sql<{ id: string }>`
-        insert into estimates
-          (id, plate_id, source, printer_id, printer_model_id, nozzle, slicer, slicer_version)
-        select t.id, t.plate_id, 'platehouse', ${printer.id}, ${printer.modelId},
-               ${printer.nozzle}::double precision, ${PLATEHOUSE_SLICER}, ${orca}
-        from unnest(${batch.map(() => uuidv7())}::uuid[], ${batch}::uuid[]) as t(id, plate_id)
-        on conflict on constraint estimates_key do nothing
-        returning id
-      `.execute(db);
-      if (rows.length === 0) continue;
-      await boss.insert(
-        QUEUE.slicer,
-        rows.map((row) => ({
-          data: { kind: SLICE_JOB_KIND, estimateId: row.id, printerId: printer.id },
-          priority: SLICE_PRIORITY.library,
-          ...plan,
-        })),
-      );
-      queued += rows.length;
+    for (let i = 0; i < plateIds.length; i += batchSize) {
+      const batch = plateIds.slice(i, i + batchSize);
+      queued += await db.transaction().execute(async (trx) => {
+        const { rows } = await sql<{ id: string }>`
+          insert into estimates
+            (id, plate_id, source, printer_id, printer_model_id, nozzle, slicer, slicer_version)
+          select t.id, t.plate_id, 'platehouse', ${printer.id}, ${printer.modelId},
+                 ${printer.nozzle}::double precision, ${PLATEHOUSE_SLICER}, ${orca}
+          from unnest(${batch.map(() => uuidv7())}::uuid[], ${batch}::uuid[]) as t(id, plate_id)
+          on conflict on constraint estimates_key do nothing
+          returning id
+        `.execute(trx);
+        if (rows.length === 0) return 0;
+        await boss.insert(
+          QUEUE.slicer,
+          rows.map((row) => ({
+            data: { kind: SLICE_JOB_KIND, estimateId: row.id, printerId: printer.id },
+            priority: SLICE_PRIORITY.library,
+            ...plan,
+          })),
+          { db: bossDb(trx) },
+        );
+        return rows.length;
+      });
     }
     return queued;
   }

@@ -34,6 +34,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - An estimate or STEP preview queued while the slicer was unreachable could be failed by the job queue while it was still slicing ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - Trying a refused render again could re-queue a file in a model being deleted, or overwrite a file that had since rendered ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - Activity shows the slicer's sandbox state as part of the slicer's details ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
+- Queueing estimates for a whole library no longer leaves waiting estimates with no job, or sends a second job for one, when the server stops or two passes overlap ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 
 ### Security
 
