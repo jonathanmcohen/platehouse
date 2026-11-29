@@ -16,11 +16,12 @@ import {
   createDerived,
   DERIVED_MESSAGES,
   type DerivedJob,
+  type DerivedStore,
   RENDER_CHECK_GRACE_MS,
 } from "../../../src/derived/derived.js";
 import { PREVIEW_RETRIED } from "../../../src/derived/picture.js";
 import { QUEUE } from "../../../src/jobs/queues.js";
-import { BlobNotFound } from "../../../src/storage/s3.js";
+import { BlobNotFound, StoreUnavailable } from "../../../src/storage/s3.js";
 import { renderedBytes, sandboxOff } from "../../support/slicer-stub.js";
 import {
   blobsOf,
@@ -315,49 +316,68 @@ describe("a replacement that is not saved leaves the picture's status alone (iss
   });
 });
 
+/**
+ * A createDerived whose slicer jobs are held an hour, so only runHeld runs
+ * them, on a clock the test moves with later(). The slicer is the stub's
+ * unless slicerUrl says otherwise.
+ */
+function heldOutage(fileId: string, deps: { slicerUrl?: string; store?: DerivedStore } = {}) {
+  let clock = Date.now();
+  const send: typeof env.boss.send = (async (...args: unknown[]) => {
+    const [name, data, options] = args as [string, object, Record<string, unknown>];
+    return (env.boss.send as (...a: unknown[]) => Promise<string | null>)(name, data, {
+      ...options,
+      startAfter: 3600,
+    });
+  }) as typeof env.boss.send;
+  const derived = createDerived({
+    db: env.db,
+    store: deps.store ?? env.store,
+    slicerUrl: deps.slicerUrl ?? env.stub.url,
+    queue: { send, findJobs: env.boss.findJobs.bind(env.boss) },
+    retryDelaySeconds: 1,
+    now: () => new Date(clock),
+  });
+  const runHeld = async () => {
+    const held = (await env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId } })).filter(
+      (j) => j.state === "created",
+    );
+    const job = held[0];
+    if (!job) throw new Error("no held job");
+    await env.boss.cancel(QUEUE.slicer, job.id);
+    return derived.runJob(job.data, { retryCount: 0, retryLimit: job.retryLimit });
+  };
+  return {
+    derived,
+    runHeld,
+    later(ms: number) {
+      clock += ms;
+    },
+  };
+}
+
+async function storeSlicerSource(label: string) {
+  return env.ingest.ingestFile({
+    tmpPath: await writeUpload(env, uniqueStl(label)),
+    originalName: "Outage.stl",
+    target: "new",
+  });
+}
+
 describe("a picture that failed because the slicer stayed down says it will be tried again", () => {
   test("its message says it is tried again automatically, and the backfill does", async () => {
-    const stored = await env.ingest.ingestFile({
-      tmpPath: await writeUpload(env, uniqueStl("outage wording")),
-      originalName: "Outage.stl",
-      target: "new",
-    });
-    let clock = Date.now();
-    // Jobs held an hour, so only this test runs them; the slicer takes no connection.
-    const send: typeof env.boss.send = (async (...args: unknown[]) => {
-      const [name, data, options] = args as [string, object, Record<string, unknown>];
-      return (env.boss.send as (...a: unknown[]) => Promise<string | null>)(name, data, {
-        ...options,
-        startAfter: 3600,
-      });
-    }) as typeof env.boss.send;
+    const stored = await storeSlicerSource("outage wording");
     // A port just closed, so the connection is refused (SlicerDown); fetch
     // refuses a well-known port such as 9 outright, which is not an outage.
     const probe = createServer();
     await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
     const { port } = probe.address() as AddressInfo;
     await new Promise<void>((resolve) => probe.close(() => resolve()));
-    const down = createDerived({
-      db: env.db,
-      store: env.store,
-      slicerUrl: `http://127.0.0.1:${port}`,
-      queue: { send, findJobs: env.boss.findJobs.bind(env.boss) },
-      retryDelaySeconds: 1,
-      now: () => new Date(clock),
-    });
-    const runHeld = async () => {
-      const held = (
-        await env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId: stored.fileId } })
-      ).filter((j) => j.state === "created");
-      const job = held[0];
-      if (!job) throw new Error("no held job");
-      await env.boss.cancel(QUEUE.slicer, job.id);
-      return down.runJob(job.data, { retryCount: 0, retryLimit: job.retryLimit });
-    };
-    await down.renderStl(stored.fileId);
-    expect(await runHeld()).toEqual({ status: "requeued", reason: "slicer_down" });
-    clock += 3 * 60 * 60 * 1000;
-    expect(await runHeld()).toEqual({ status: "failed", reason: "slicer_down" });
+    const down = heldOutage(stored.fileId, { slicerUrl: `http://127.0.0.1:${port}` });
+    await down.derived.renderStl(stored.fileId);
+    expect(await down.runHeld()).toEqual({ status: "requeued", reason: "slicer_down" });
+    down.later(3 * 60 * 60 * 1000);
+    expect(await down.runHeld()).toEqual({ status: "failed", reason: "slicer_down" });
 
     const file = await env.repos.files.get(stored.fileId);
     expect(file?.previewStatus).toBe("failed");
@@ -368,5 +388,56 @@ describe("a picture that failed because the slicer stayed down says it will be t
       new Date(Date.now() + RENDER_CHECK_GRACE_MS + 60_000),
     );
     expect(run.queued).toContain(stored.fileId);
+  });
+});
+
+describe("a picture's outage and queueing failures are recorded by their codes", () => {
+  test("a picture whose store stays down past its limit is recorded as store_down", async () => {
+    const stored = await storeSlicerSource("store outage");
+    const store: DerivedStore = {
+      putBlob: env.store.putBlob.bind(env.store),
+      getBlobStream: async () => {
+        throw new StoreUnavailable("GetObject", "ECONNREFUSED");
+      },
+      deleteBlobs: env.store.deleteBlobs.bind(env.store),
+    };
+    const down = heldOutage(stored.fileId, { store });
+    await down.derived.renderStl(stored.fileId);
+    expect(await down.runHeld()).toEqual({ status: "requeued", reason: "store_down" });
+    down.later(3 * 60 * 60 * 1000);
+    expect(await down.runHeld()).toEqual({ status: "failed", reason: "store_down" });
+
+    expect(await env.repos.files.get(stored.fileId)).toMatchObject({
+      previewStatus: "failed",
+      previewFailureReason: "store_down",
+      previewMessage: DERIVED_MESSAGES.previewStoreDown,
+    });
+  });
+
+  test("a picture whose job cannot be sent is recorded as queue_failed", async () => {
+    const stored = await storeSlicerSource("queue refused");
+    const refused = new Error("synthetic: the queue refused the job");
+    const refusing = createDerived({
+      db: env.db,
+      store: env.store,
+      slicerUrl: env.stub.url,
+      queue: {
+        send: (async () => {
+          throw refused;
+        }) as typeof env.boss.send,
+        findJobs: env.boss.findJobs.bind(env.boss),
+      },
+    });
+
+    await expect(refusing.renderStl(stored.fileId)).rejects.toBe(refused);
+
+    expect(await env.repos.files.get(stored.fileId)).toMatchObject({
+      previewStatus: "failed",
+      previewFailureReason: "queue_failed",
+      previewMessage: DERIVED_MESSAGES.previewQueueFailed,
+    });
+    expect(
+      await env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId: stored.fileId } }),
+    ).toEqual([]);
   });
 });

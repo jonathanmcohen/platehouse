@@ -2326,25 +2326,44 @@ describe("a slice job's expiry", () => {
 });
 
 describe("the time-left rate query", () => {
-  test("the time-left rate query uses its index", async () => {
+  /** The plan nodes under `plan`, itself included, following each node's `Plans`. */
+  function planNodes(plan: unknown): Array<Record<string, unknown>> {
+    if (typeof plan !== "object" || plan === null) return [];
+    const node = plan as Record<string, unknown>;
+    const children = Array.isArray(node.Plans) ? node.Plans : [];
+    return [node, ...children.flatMap(planNodes)];
+  }
+
+  test("recentSliceRateQuery is served by the estimates_rate index", async () => {
     // Migration 0016's estimates_rate index is partial and ordered, so it only
     // serves recentSliceRate while the query keeps its conditions and order.
     // Sequential scans are turned off so the query names the index whenever it can
     // serve the query, even on an almost empty table.
     const compiled = recentSliceRateQuery(env.db).compile();
+    // The bound values are written into the text because EXPLAIN needs real
+    // values, not $n placeholders. Numbers go in bare and anything else quoted.
+    // The values are the query's own constants, never user input.
     const literal = (value: unknown) =>
       typeof value === "number" ? String(value) : `'${String(value)}'`;
     const text = compiled.sql.replace(/\$(\d+)/g, (_, n) =>
       literal(compiled.parameters[Number(n) - 1]),
     );
-    const plan = await env.db.transaction().execute(async (trx) => {
+    const explained = await env.db.transaction().execute(async (trx) => {
       await sql`set local enable_seqscan = off`.execute(trx);
       const result = await sql<{
         "QUERY PLAN": unknown;
       }>`${sql.raw(`explain (format json) ${text}`)}`.execute(trx);
-      return JSON.stringify(result.rows);
+      return result.rows[0]?.["QUERY PLAN"];
     });
-    expect(plan).toContain("estimates_rate");
+    // pg parses the json column: an array of one object holding the root Plan.
+    const parsed: unknown = typeof explained === "string" ? JSON.parse(explained) : explained;
+    const root = (parsed as Array<{ Plan?: unknown }>)[0]?.Plan;
+    const indexed = planNodes(root).filter(
+      (node) =>
+        (node["Node Type"] === "Index Scan" || node["Node Type"] === "Index Only Scan") &&
+        node["Index Name"] === "estimates_rate",
+    );
+    expect(indexed, JSON.stringify(parsed)).not.toHaveLength(0);
   });
 });
 
