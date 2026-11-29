@@ -14,11 +14,16 @@ import { existsSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import pg from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { SHUTDOWN_DEADLINE_MS } from "../../../src/main.js";
 import { defaultWebDir } from "../../../src/web/shell.js";
-import { healthStatus, type ServerEnv, startServerEnv, until } from "../support/server.js";
+import {
+  healthStatus,
+  otherConnections,
+  type ServerEnv,
+  startServerEnv,
+  until,
+} from "../support/server.js";
 
 const MAIN = fileURLToPath(new URL("../../../src/main.ts", import.meta.url));
 const HOOKS = pathToFileURL(fileURLToPath(new URL("../../support/ts-hooks.ts", import.meta.url)));
@@ -37,20 +42,6 @@ afterAll(async () => {
   }
   await env?.stop();
 });
-
-/** Connections to the server's database other than the one asking. */
-async function otherConnections(): Promise<number> {
-  const client = new pg.Client({ connectionString: env.dbUrl });
-  await client.connect();
-  try {
-    const { rows } = await client.query<{ n: number }>(
-      "select count(*)::int as n from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()",
-    );
-    return rows[0]?.n ?? -1;
-  } finally {
-    await client.end();
-  }
-}
 
 describe("the server process", () => {
   test("SIGTERM exits 0 within 30 s with nothing left running", async () => {
@@ -86,7 +77,7 @@ describe("the server process", () => {
     }
     expect(proc.exitCode, output.slice(-4000)).toBeNull();
     expect(await healthStatus(env), output.slice(-4000)).toBe(upStatus);
-    expect(await otherConnections()).toBeGreaterThan(0);
+    expect(await otherConnections(env)).toBeGreaterThan(0);
 
     const sent = Date.now();
     proc.kill("SIGTERM");
@@ -102,7 +93,7 @@ describe("the server process", () => {
     // Postgres may list a backend for a moment after its client has gone.
     expect(
       await until(
-        () => otherConnections(),
+        () => otherConnections(env),
         (n) => n === 0,
         5_000,
       ),

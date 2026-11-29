@@ -565,13 +565,13 @@ export function createApiLibrary(deps: {
         plates.map((p) => p.id),
       );
     }
-    return files.map((file) =>
-      toApiFile(
-        file,
-        plates.filter((p) => p.fileId === file.id),
-        numbers,
-      ),
-    );
+    const platesOf = new Map<string, Plate[]>();
+    for (const plate of plates) {
+      const list = platesOf.get(plate.fileId);
+      if (list) list.push(plate);
+      else platesOf.set(plate.fileId, [plate]);
+    }
+    return files.map((file) => toApiFile(file, platesOf.get(file.id) ?? [], numbers));
   }
 
   function toApiFile(

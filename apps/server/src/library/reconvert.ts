@@ -170,10 +170,11 @@ export interface ReconvertStore {
    * Null, without running fn, while another run holds it. The lease is a
    * row that the run renews while fn goes and releases when it ends, however
    * it ends; one a dead server left runs out by itself. The signal fn is
-   * given aborts when the lease can no longer be shown to be held (taken
-   * over, two renewals in a row failed, or one renewal has hung past the
-   * lease's safe margin), and fn then stops, as it does for a stop. renewMs and leaseMs are for tests: how often to renew, how long
-   * a lease lasts.
+   * given aborts when the lease can no longer be shown to be held: when it
+   * is taken over, after two renewals in a row fail, or when a renewal is
+   * still unanswered (or not yet sent) at the lease's safe margin. fn then
+   * stops, as it does for a stop. renewMs and leaseMs are for tests: how
+   * often to renew, how long a lease lasts.
    */
   exclusive<T>(
     name: string,
@@ -429,7 +430,11 @@ export function createDescriptionReconvert(deps: {
         for (;;) {
           const page = await deps.store.candidates(after, batch);
           for (const row of page) {
-            if (signal?.aborted || lost.aborted) return RECONVERT_PAUSED;
+            if (lost.aborted) {
+              log("platehouse: MakerWorld description re-conversion: lost its lease; stopping");
+              return RECONVERT_PAUSED;
+            }
+            if (signal?.aborted) return RECONVERT_PAUSED;
             const files = await deps.store.sourceFiles(row.modelId);
             let decision: Decision;
             try {

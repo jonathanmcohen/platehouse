@@ -2,12 +2,15 @@
 // the app's own Postgres, so there is no Redis. pg-boss owns the schema
 // pgboss and creates and migrates it itself on
 // start(); the app's migrations never touch it.
-import { CompiledQuery, type Transaction } from "kysely";
+import { CompiledQuery, sql, type Transaction } from "kysely";
 import { PgBoss } from "pg-boss";
 import { POOL_CONNECT_TIMEOUT_MS } from "../db/kysely.js";
 import type { DB } from "../db/types.js";
 
 export const BOSS_SCHEMA = "pgboss";
+
+/** pg-boss's job table, schema-qualified. */
+export const BOSS_JOB = sql.id(BOSS_SCHEMA, "job");
 
 function logBossError(error: Error): void {
   console.error(`pg-boss: ${error.message}`);

@@ -2551,27 +2551,28 @@ export function createDerived(deps: DerivedDeps) {
    * Issue #417: when a backfill picture is done and none is still queued,
    * sends a backfill-previews maintenance job at once, so the next batch
    * does not wait for the 5-minute schedule. The job runs backfillPreviews,
-   * which takes BACKFILL_LOCK_KEY, or skips the run when another run holds it, and queues nothing while a backfill job is
-   * queued, so one batch at a time still holds and a duplicate is a no-op.
-   * Returns whether it sent a job.
+   * which takes BACKFILL_LOCK_KEY, or skips the run when another run holds
+   * it, and queues nothing while a backfill job is queued, so one batch at a
+   * time still holds and a duplicate is a no-op.
    */
-  async function nextBackfillBatch(): Promise<boolean> {
+  async function nextBackfillBatch(): Promise<void> {
+    if (await backfillQueued()) return;
+    await deps.queue.send(QUEUE.maintenance, { task: MAINTENANCE_TASKS.backfillPreviews });
+  }
+
+  /** Whether a backfill picture is still queued; one job is enough to tell. */
+  async function backfillQueued(): Promise<boolean> {
     const waiting = await deps.queue.findJobs<DerivedJob>(QUEUE.slicer, {
       data: { backfill: true },
       queued: true,
+      limit: 1,
     });
-    if (waiting.length > 0) return false;
-    await deps.queue.send(QUEUE.maintenance, { task: MAINTENANCE_TASKS.backfillPreviews });
-    return true;
+    return waiting.length > 0;
   }
 
   async function backfillBatchLocked(now: Date): Promise<BackfillResult> {
     const result: BackfillResult = { queued: [] };
-    const waiting = await deps.queue.findJobs<DerivedJob>(QUEUE.slicer, {
-      data: { backfill: true },
-      queued: true,
-    });
-    if (waiting.length > 0) return result;
+    if (await backfillQueued()) return result;
     const cutoff = new Date(now.getTime() - RENDER_CHECK_GRACE_MS);
     const limit = deps.backfillBatch ?? BACKFILL_BATCH;
     const sandboxOn = (await deps.slicerState?.current())?.sandbox?.state === "on";

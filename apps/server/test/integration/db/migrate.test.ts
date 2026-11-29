@@ -1093,7 +1093,7 @@ describe("0016 jobs and database", () => {
     ["no failure", null, null],
   ];
 
-  test("gives each stored failure message its reason code and refuses a message without one", async () => {
+  test("gives each stored failure message its reason code and refuses a message without a reason, or a reason without a message", async () => {
     const { db } = await pgc.freshDatabase();
     await migrateFrom(db, dir);
     const model = "0190a0b0-0000-7000-8000-000000000031";
@@ -1126,6 +1126,12 @@ describe("0016 jobs and database", () => {
 
     await expect(
       sql`update files set preview_failure_message = 'x' where id = ${ids[CASES.length - 1]}`.execute(
+        db,
+      ),
+    ).rejects.toThrow(/files_preview_failure_reason_set/);
+    // The last case is "no failure", with both columns null.
+    await expect(
+      sql`update files set preview_failure_reason = 'lost' where id = ${ids[CASES.length - 1]}`.execute(
         db,
       ),
     ).rejects.toThrow(/files_preview_failure_reason_set/);
@@ -1168,7 +1174,7 @@ describe("0016 jobs and database", () => {
       sql`insert into upgrade_leases (name, holder, expires_at) values ('Bad Name', 'a', now())`.execute(
         db,
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/upgrade_leases_name_check/);
   });
 });
 

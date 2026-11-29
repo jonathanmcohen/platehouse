@@ -22,7 +22,7 @@
 // and adding an index would need a migration this page does not justify.
 import { type Kysely, sql } from "kysely";
 import type { DB, FileKind } from "../db/types.js";
-import { BOSS_SCHEMA } from "../jobs/boss.js";
+import { BOSS_JOB } from "../jobs/boss.js";
 
 export interface LibraryCounts {
   models: { live: number; trashed: number };
@@ -98,12 +98,7 @@ export interface FailedDerived {
 
 const FILE_KINDS: readonly FileKind[] = ["3mf", "stl", "step", "scad"];
 
-/** pg-boss's job table, schema-qualified. */
-export const BOSS_JOB = sql.id(BOSS_SCHEMA, "job");
-
 export function activityRepo(db: Kysely<DB>) {
-  const job = BOSS_JOB;
-
   return {
     async libraryCounts(): Promise<LibraryCounts> {
       const { rows } = await sql<{
@@ -201,7 +196,7 @@ export function activityRepo(db: Kysely<DB>) {
                coalesce(data->>'kind', data->>'task') as kind,
                state::text as state,
                count(*)::int as n
-          from ${job}
+          from ${BOSS_JOB}
          where name = any(${[...queues]}::text[])
            -- Written as pg-boss writes its partial index's predicate (the
            -- job_state enum, not text), so the planner can use job_i14.
@@ -218,7 +213,7 @@ export function activityRepo(db: Kysely<DB>) {
                data->>'task' as task,
                state::text as state,
                completed_on as at
-          from ${job}
+          from ${BOSS_JOB}
          where name = any(${[...queues]}::text[])
            and completed_on is not null
            and state in ('completed', 'failed')
@@ -251,7 +246,7 @@ export function activityRepo(db: Kysely<DB>) {
                m.trashed_at is not null as trashed,
                m.external_ref is not null as ref,
                exists (
-                 select 1 from ${job} j
+                 select 1 from ${BOSS_JOB} j
                   where j.name = ${ingestQueue}
                     and j.created_on <= m.created_at
                     and j.created_on >= m.created_at - interval '1 day'

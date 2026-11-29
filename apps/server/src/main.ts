@@ -684,7 +684,9 @@ export function installSignalHandlers(
  * Postgres rolls back whatever a dropped connection left open; the queue
  * creation that follows is not one, but is idempotent on the next start.
  * Only the settling of start() is raced: a server that did start is stopped
- * outside the race, under the signal handler's own 30 s deadline.
+ * outside the race, under the signal handler's own 30 s deadline. An abort
+ * after startQueues can leave a job that was running active until pg-boss
+ * expires it, as on any stop past pg-boss's graceful timeout.
  */
 export async function stopWhileStarting(
   abort: AbortController,
@@ -714,6 +716,23 @@ export async function stopWhileStarting(
   if (result !== undefined) await result.stop();
 }
 
+/**
+ * The outcome of start(): the server when it started, even after an abort (the
+ * signal's stop then stops it), and undefined when it rejected with the
+ * abort's own reason after an abort. Any other failure is rethrown.
+ */
+export async function settleStart(
+  abort: AbortController,
+  starting: Promise<Server>,
+): Promise<Server | undefined> {
+  try {
+    return await starting;
+  } catch (error) {
+    if (abort.signal.aborted && error === abort.signal.reason) return undefined;
+    throw error;
+  }
+}
+
 /** The process: configuration from the environment, the server, the signals. */
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   let config: Config;
@@ -735,13 +754,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   installSignalHandlers(() =>
     server === undefined ? stopWhileStarting(abort, starting) : server.stop(),
   );
-  try {
-    server = await starting;
-  } catch (error) {
-    // A start-up a signal ended: the signal handler exits 0, not this.
-    if (abort.signal.aborted && error === abort.signal.reason) return;
-    throw error;
-  }
+  const started = await settleStart(abort, starting);
+  // A start-up a signal ended: the signal handler exits 0, not this.
+  if (started === undefined) return;
+  server = started;
 }
 
 if (import.meta.main) {
