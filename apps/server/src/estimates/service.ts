@@ -1008,19 +1008,26 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         log(`added ${printer.id} to My printers; ${queued} estimate(s) to queue`);
         queuedFor.push({ printerId: printer.id, queued });
       }
+      // Read before the poll is sent, so the figure is the work queued before
+      // this save: plates the poll queues in the same pass, for other printers
+      // or for a second added printer, are not in it.
+      const [running, ahead] = await Promise.all([runningCount(), queuedAhead(db)]);
       // The added printer's plates are queued by this poll job, and the job
       // needs the slicer to answer its health check, so while the slicer is
-      // down they wait for the next scheduled poll.
-      await boss.send(QUEUE.maintenance, { task: MAINTENANCE_TASKS.pollOrca }, { retryLimit: 0 });
-      // The poll's reestimateAll queues each listed printer's library. Plates
-      // already waiting for other printers go ahead of an added printer's.
-      const queue = await queueByPrinter();
+      // down they wait for the next scheduled poll. The list is already saved,
+      // so a send that fails is logged and the next poll queues them.
+      try {
+        await boss.send(QUEUE.maintenance, { task: MAINTENANCE_TASKS.pollOrca }, { retryLimit: 0 });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(
+          `could not send the poll that queues the plates of ${added.map((p) => p.id).join(", ")}: ${message}; the next scheduled poll queues them`,
+        );
+      }
+      // The wait is about: this save's own plates come after the slices and
+      // renders already queued and the slice running now.
       for (const { printerId, queued } of queuedFor) {
-        out.added.push({
-          printerId,
-          queued,
-          through: Math.max(queued, queue.get(printerId)?.through ?? 0),
-        });
+        out.added.push({ printerId, queued, through: running + ahead + queued });
       }
     }
     return out;
@@ -1558,6 +1565,17 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
     return { orca, changed };
   }
 
+  /** How many Platehouse slices are running now, for any printer. */
+  async function runningCount(): Promise<number> {
+    const row = await db
+      .selectFrom("estimates")
+      .select(sql<number>`count(*)::int`.as("n"))
+      .where("source", "=", "platehouse")
+      .where("status", "=", "running")
+      .executeTakeFirstOrThrow();
+    return row.n;
+  }
+
   async function queueByPrinter(): Promise<Map<string, PrinterQueue>> {
     const { myPrinters, lastOrcaVersion } = await repos.settings.get();
     const [rows, running, positions] = await Promise.all([
@@ -1575,12 +1593,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         .groupBy("printerId")
         .execute(),
       // A slice running now, for any printer, runs before anything queued.
-      db
-        .selectFrom("estimates")
-        .select(sql<number>`count(*)::int`.as("n"))
-        .where("source", "=", "platehouse")
-        .where("status", "=", "running")
-        .executeTakeFirstOrThrow(),
+      runningCount(),
       // Render and mesh jobs too: they share the queue, and the ones ahead
       // of a printer's slices are part of its wait.
       queuePositions(db),
@@ -1591,7 +1604,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         // A printer whose only work is the slice running now is through at
         // the running count; an estimate whose job was lost (the poll queues
         // it again) still counts as its own waiting plate.
-        { waiting: r.n, through: Math.max(running.n + (positions.get(r.printerId) ?? 0), r.n) },
+        { waiting: r.n, through: Math.max(running + (positions.get(r.printerId) ?? 0), r.n) },
       ]),
     );
   }

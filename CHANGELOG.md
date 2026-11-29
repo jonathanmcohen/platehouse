@@ -35,6 +35,8 @@ All notable changes to Platehouse are recorded here. The format follows
 - Trying a refused render again could re-queue a file in a model being deleted, or overwrite a file that had since rendered ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - Activity shows the slicer's sandbox state as part of the slicer's details ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - Queueing estimates for a whole library no longer leaves waiting estimates with no job, or sends a second job for one, when the server stops or two passes overlap ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
+- Saving My printers no longer fails after the list was saved when the job that queues the new printer's plates cannot be sent; the next check, within 10 minutes, queues them ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
+- The wait shown after adding a printer counts the work already queued ahead of it ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 
 ### Security
 
