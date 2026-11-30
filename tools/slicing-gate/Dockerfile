@@ -12,9 +12,9 @@
 # Build context: tools/slicing-gate
 #   docker build --platform linux/amd64 -t platehouse-gate:t1 tools/slicing-gate
 
-# ubuntu:24.04, multi-arch index digest read from Docker Hub on 2026-11-07
-# (amd64 manifest sha256:78d4744ead1f5b19b04d0df558ab182a5300903900755e515b2ca4d10eb2044d).
-ARG BASE=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+# ubuntu:24.04, multi-arch index digest read from Docker Hub on 2026-11-30
+# by the base-images workflow.
+ARG BASE=ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
 # Ubuntu snapshot every apt package is installed from. apt checks each package
 # against the signed snapshot index. The snapshot service is https only and
@@ -156,10 +156,10 @@ RUN source /usr/local/lib/fetch.sh \
  && fetch "$LANDRUN_URL" /opt/landrun "$LANDRUN_SHA256" \
  && chmod 0755 /opt/landrun
 
-# Node.js 26.13.0, linux x64. Its libraries (libatomic.so.1 among them) are
+# Node.js 26.13.1, linux x64. Its libraries (libatomic.so.1 among them) are
 # checked after the last download and before anything here runs it.
-ARG NODE_URL=https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz
-ARG NODE_SHA256=d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997
+ARG NODE_URL=https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.xz
+ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
 RUN source /usr/local/lib/fetch.sh \
  && fetch "$NODE_URL" node.tar.xz "$NODE_SHA256" \
  && mkdir /opt/node \
@@ -201,7 +201,7 @@ RUN printf '%s\n' 'solid outside' \
 COPY check-libs.sh /opt/gate-build/check-libs.sh
 RUN source /usr/local/lib/need.sh \
  && bash /opt/gate-build/check-libs.sh /opt/node/bin/node \
- && need "$(/opt/node/bin/node --version)" = v26.13.0
+ && need "$(/opt/node/bin/node --version)" = v26.13.1
 
 # The profile JSON must be the release the AppImage was built from: the version
 # in each source <vendor>.json must equal the version stamped in the
@@ -264,7 +264,7 @@ RUN source /usr/local/lib/need.sh \
  && need -x /opt/openscad/usr/bin/openscad \
  && bash /opt/gate/check-libs.sh /opt/openscad/usr/bin/openscad \
  && bash /opt/gate/check-libs.sh /opt/node/bin/node \
- && need "$(node --version)" = v26.13.0 \
+ && need "$(node --version)" = v26.13.1 \
  && need -x /usr/local/bin/landrun \
  && need -f /opt/gate/node_modules/occt-import-js/dist/occt-import-js.js \
  && need -f /opt/gate/node_modules/occt-import-js/dist/occt-import-js.wasm
