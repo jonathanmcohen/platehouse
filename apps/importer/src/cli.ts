@@ -27,9 +27,12 @@
 //
 // A download redirect to a private, loopback or link-local address, or to a
 // name that only resolves on a local network, is refused. A Manyfold whose
-// object store is on the LAN names it with --allow-redirect-host <host>
-// (repeatable), else MANYFOLD_ALLOW_REDIRECT_HOSTS (comma-separated); only
-// that privacy check is skipped for it, never the https, token or hop rules.
+// object store is on the LAN names it with --allow-redirect-host <host> or
+// <host>:<port> (no port means 443; an IPv6 address with a port is in
+// brackets; repeat the flag for each host), else MANYFOLD_ALLOW_REDIRECT_HOSTS
+// (comma-separated). A loopback, link-local or unspecified address cannot be
+// allowed. Only the privacy check is skipped for an allowed host, never the
+// https, token or hop rules.
 //
 // It reads Manyfold with one read-scoped token and writes to Platehouse only
 // through the Public API v1, with a Platehouse API token. A dry run is the
@@ -109,7 +112,7 @@ const CREDENTIALS = ["MANYFOLD_CLIENT_ID", "MANYFOLD_CLIENT_SECRET", "PLATEHOUSE
 export const USAGE = [
   "usage: platehouse-import --manyfold <url> --platehouse <url> [--apply] [--model <id>]",
   "         [--download-idle-timeout <seconds>] [--upload-idle-timeout <seconds>]",
-  "         [--allow-redirect-host <host>]...",
+  "         [--allow-redirect-host <host>[:<port>]]...",
   "  --manyfold and --platehouse are the https addresses of Manyfold and Platehouse;",
   "  without a flag, MANYFOLD_BASE or PLATEHOUSE_BASE is read. Neither has a default.",
   "  Set MANYFOLD_CLIENT_ID, MANYFOLD_CLIENT_SECRET and PLATEHOUSE_TOKEN in the environment.",
@@ -117,8 +120,11 @@ export const USAGE = [
   "  --download-idle-timeout <seconds>, or MANYFOLD_DOWNLOAD_IDLE_TIMEOUT, fails a file download",
   `  that receives nothing for that long (default ${DEFAULT_DOWNLOAD_IDLE_MS / 1000}); a slow download that keeps receiving never times out.`,
   "  A download redirect to a private, loopback or link-local address, to a name without a dot, or",
-  "  to one ending .local, .localhost, .home.arpa, .internal or .localdomain is refused. --allow-redirect-host <host> (repeatable), or MANYFOLD_ALLOW_REDIRECT_HOSTS",
-  "  (comma-separated), allows one such host, e.g. a MinIO on your network.",
+  "  to one ending .local, .localhost, .home.arpa, .internal or .localdomain is refused.",
+  "  --allow-redirect-host <host>[:<port>], or MANYFOLD_ALLOW_REDIRECT_HOSTS (comma-separated),",
+  "  allows one such host, e.g. a MinIO on your network. With no port it means 443; an IPv6",
+  "  address with a port goes in brackets, as [fd00::1]:9000. Loopback, link-local and",
+  "  unspecified addresses cannot be allowed. Repeat the flag for each host.",
   "  --upload-idle-timeout <seconds>, or PLATEHOUSE_UPLOAD_IDLE_TIMEOUT, fails a file upload",
   `  that Platehouse takes nothing of for that long (default ${DEFAULT_UPLOAD_IDLE_MS / 1000}); a slow upload that keeps going never times out.`,
 ].join("\n");

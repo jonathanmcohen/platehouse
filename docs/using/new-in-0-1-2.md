@@ -15,6 +15,10 @@ its sandbox on and has been upgraded to a version that can move plates. That ret
 plates OrcaSlicer refused with code -50 on My printers, not every too-big plate; an older slicer
 simply delays it until it is upgraded.
 
+If you run the Manyfold importer with `--allow-redirect-host` or `MANYFOLD_ALLOW_REDIRECT_HOSTS` and
+your object store is not on port 443, add its port, for example `minio.lan:9000`. A host with no
+port now means port 443 only. See [Importing from Manyfold](./importing-from-manyfold.md).
+
 ## Changes
 
 - **Plates laid out for a bigger printer.** The slicer now uses OrcaSlicer 2.5.3, which puts a

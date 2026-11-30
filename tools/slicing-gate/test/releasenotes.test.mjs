@@ -98,6 +98,11 @@ test("beforeYouUpgrade: the real 0.1.1 list, all ten items", () => {
   assert.equal(list.split("\n").filter((l) => l.startsWith("- ")).length, 10);
 });
 
+test("beforeYouUpgrade: the real 0.1.2 list names the importer's port rule", () => {
+  const list = beforeYouUpgrade(changelogSection(CHANGELOG, "0.1.2"));
+  assert.ok(list.includes("minio.lan:9000"), list);
+});
+
 test("beforeYouUpgrade: null for 0.1.0, which has no list", () => {
   assert.equal(beforeYouUpgrade(changelogSection(CHANGELOG, "0.1.0")), null);
 });

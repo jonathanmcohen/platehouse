@@ -31,7 +31,10 @@
 //   included) or a name with no dot or ending .localhost, .local,
 //   .home.arpa, .internal or .localdomain; names are not looked up for this
 //   (private-host.ts), unless the host and port were named with
-//   --allow-redirect-host. At most 3 redirects. Every redirect's query,
+//   --allow-redirect-host. That flag takes host or host:port (no port means
+//   443; an IPv6 address with a port is bracketed), and a loopback,
+//   link-local or unspecified address cannot be allowed: the refusal says
+//   so and offers no flag to copy. At most 3 redirects. Every redirect's query,
 //   one back to Manyfold's own host included, goes to the sensitive callback
 //   before the redirect is followed or refused, and each sensitive value of
 //   such a query (a signature, a credential, a session token) is handed to
@@ -58,7 +61,13 @@
 
 import { type IdleWatch, idleReason, idleWatch } from "./idle.js";
 import { fileNameFor, MAX_UPLOAD_BYTES } from "./plan.js";
-import { type AllowedHost, allowedKey, formatAllowedHost, isPrivateHost } from "./private-host.js";
+import {
+  type AllowedHost,
+  allowedKey,
+  formatAllowedHost,
+  isLocalHost,
+  isPrivateHost,
+} from "./private-host.js";
 import { quoteBody } from "./redact.js";
 
 /** The media type of Manyfold's JSON API (v0). */
@@ -726,9 +735,14 @@ export function createManyfold(options: ManyfoldOptions): Manyfold {
           isPrivateHost(next.hostname) &&
           !allowedRedirectHosts.has(allowedKey(next))
         ) {
+          // An address that can never be allowed gets no suggestion to copy.
+          const wayOut = isLocalHost(next.hostname)
+            ? "a loopback, link-local or unspecified address cannot be allowed"
+            : "if this is your object store, allow it with --allow-redirect-host " +
+              allowedKey(next);
           throw new ManyfoldError(
             `GET ${downloadPath(url)}: refusing a redirect to a private address, to ${next.host}; ` +
-              "if this is your object store, allow it with --allow-redirect-host",
+              wayOut,
           );
         }
         if (next.protocol !== "https:") {

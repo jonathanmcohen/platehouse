@@ -625,9 +625,29 @@ describe("file downloads", () => {
         "refusing a redirect to a private address, to 192.168.1.99; " +
           "if this is your object store, allow it with --allow-redirect-host",
       );
-      expect(m3?.files[0]?.reason).not.toContain("--allow-redirect-host 192.168.1.99");
+      expect(m3?.files[0]?.reason).toContain("--allow-redirect-host 192.168.1.99:443");
       expect(seen.some((x) => x.url.includes("192.168.1.99"))).toBe(false);
     });
+
+    it("names the redirect's own port in the way out", async () => {
+      const s = setup(library());
+      server.use(lan("https://192.168.1.99:9000/x"));
+      const r = await s.run(["--apply"]);
+      const m3 = r.report?.models.find((m) => m.manyfoldId === "m3");
+      expect(m3?.files[0]?.reason).toContain("--allow-redirect-host 192.168.1.99:9000");
+    });
+
+    it.each(["https://169.254.169.254/latest", "https://127.0.0.1:9000/x"])(
+      "offers no way out for an address that cannot be allowed: %s",
+      async (target) => {
+        const s = setup(library());
+        server.use(lan(target));
+        const r = await s.run(["--apply"]);
+        const reason = r.report?.models.find((m) => m.manyfoldId === "m3")?.files[0]?.reason;
+        expect(reason).toContain("a loopback, link-local or unspecified address cannot be allowed");
+        expect(reason).not.toContain("--allow-redirect-host");
+      },
+    );
 
     it("still refuses an allowed host that is not https", async () => {
       const s = setup(library());
