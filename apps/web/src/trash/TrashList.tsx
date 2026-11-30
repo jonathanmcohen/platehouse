@@ -102,9 +102,14 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   };
   /**
    * What Empty trash asks to delete, from when the dialog opened: how many
-   * models the trash held and the time the list was read; null when closed.
+   * models the trash held, how many pages it spanned and the time the list was
+   * read; null when closed.
    */
-  const [asking, setAsking] = useState<{ count: number; cutoff: string } | null>(null);
+  const [asking, setAsking] = useState<{
+    count: number;
+    pageCount: number;
+    cutoff: string;
+  } | null>(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
   const emptyButton = useRef<HTMLButtonElement>(null);
@@ -242,7 +247,11 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
           onClick={() => {
             if (trash.data === undefined || models.length === 0) return;
             emptyReturn.current = emptyButton.current;
-            setAsking({ count: trash.data.total, cutoff: trash.data.readAt });
+            setAsking({
+              count: trash.data.total,
+              pageCount: trash.data.pageCount,
+              cutoff: trash.data.readAt,
+            });
           }}
         >
           {t("trash.empty")}
@@ -312,7 +321,11 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
       {asking !== null ? (
         <ConfirmDialog
           title={t("trash.confirmTitle")}
-          message={t("trash.confirmMessage", { count: asking.count })}
+          message={
+            asking.pageCount > 1
+              ? t("trash.confirmMessagePages", { count: asking.count })
+              : t("trash.confirmMessage", { count: asking.count })
+          }
           confirmLabel={t("trash.empty")}
           onConfirm={emptyTrash}
           onCancel={() => setAsking(null)}

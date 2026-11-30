@@ -2158,9 +2158,8 @@ describe("the trash", () => {
       },
     ];
     await click(button("Empty trash"));
-    expect(dialog()?.textContent).toContain(
-      "All 2 models in the trash, on every page, are deleted for good",
-    );
+    expect(dialog()?.textContent).toContain("All 2 models in the trash are deleted for good");
+    expect(dialog()?.textContent).not.toContain("every page");
     await click(button("Empty trash", dialog() as HTMLElement));
     // It sends the time the server read the list, not the models' ids.
     expect(callsTo("POST", "/app/api/trash/empty").map((c) => c.body)).toEqual([
