@@ -18,7 +18,11 @@ import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
-/** The panel's first control, in document order: where a dialog puts focus when it opens. */
+/**
+ * The panel's first control, in document order: where a dialog puts focus
+ * when it opens. It does not skip hidden or inert controls, on purpose, so
+ * Dialog's first focus stays as it was.
+ */
 export function firstFocusable(panel: HTMLElement | null): HTMLElement | null {
   return panel?.querySelector<HTMLElement>(FOCUSABLE) ?? null;
 }

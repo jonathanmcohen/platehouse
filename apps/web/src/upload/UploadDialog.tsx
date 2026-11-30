@@ -17,10 +17,11 @@
 // not shown.
 //
 // It is a themed dialog in the page (role dialog, aria-modal), never a
-// native browser dialog: focus moves into it when it opens, the page behind
-// it is inert (useInertOutside) so Tab and a screen reader stay inside it,
-// Escape closes it (handled on the document, as focus can sit on the body),
-// and focus goes back where it was. Pressing the backdrop keeps focus in the
+// native browser dialog: focus moves into it when it opens, Tab and
+// Shift+Tab wrap inside the panel, the page behind it is inert
+// (useInertOutside) so a screen reader stays inside it, Escape closes it
+// (handled on the document, as focus can sit on the body), and focus goes
+// back where it was. Pressing the backdrop keeps focus in the
 // dialog. Closing while files are still sending only hides it: the uploads go on, and every row
 // still sending, failed or not yet sent is there when it is opened again (a
 // row that went in is cleared when its round ends while hidden). Files that

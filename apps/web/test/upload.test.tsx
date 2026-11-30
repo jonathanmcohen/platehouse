@@ -23,6 +23,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import type { HttpResponse } from "tus-js-client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { wrapTab } from "../src/settings/focus";
 import { UploadDialog } from "../src/upload/UploadDialog";
 import {
   type DuplicatePolicy,
@@ -1467,5 +1468,48 @@ describe("Tab stays inside the upload dialog", () => {
     expect(document.activeElement).toBe(panel);
     await press(panel, "Tab", { shiftKey: true });
     expect(document.activeElement).toBe(button(/^Upload/));
+  });
+
+  test("Enter on the last control keeps focus there", async () => {
+    await showEmpty();
+    const upload = button(/^Upload/);
+    upload.focus();
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    await act(async () => {
+      upload.dispatchEvent(enter);
+    });
+    await settle();
+    expect(document.activeElement).toBe(upload);
+    expect(enter.defaultPrevented).toBe(false);
+  });
+
+  test("Escape on the last control still reaches the dialog's Escape", async () => {
+    const { start, fetchResult } = stubUploads(duplicateUnlessAllowed);
+    const onClose = vi.fn();
+    await render(
+      inRouter(
+        <UploadDialog open files={[]} onClose={onClose} start={start} fetchResult={fetchResult} />,
+      ),
+    );
+    const upload = button(/^Upload/);
+    upload.focus();
+    await press(upload, "Escape", { cancelable: true });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(upload);
+  });
+
+  test("a control inside an inert element is never a Tab stop", () => {
+    const panel = document.createElement("div");
+    panel.innerHTML =
+      '<button type="button">First</button><button type="button">Last</button>' +
+      '<div inert><button type="button">Behind</button></div>';
+    document.body.append(panel);
+    const [first, last] = panel.querySelectorAll("button");
+    last?.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+    wrapTab(tab, panel);
+    expect(document.activeElement).toBe(first);
+    expect(tab.defaultPrevented).toBe(true);
+    panel.remove();
   });
 });
