@@ -19,10 +19,12 @@ happy with the result.
   can reach both servers. The importer is not part of the app image.
 - Both servers on **https**. The importer refuses a plain http address, and it sends its tokens only
   to the two addresses you give it (a file download that Manyfold redirects to its object store is
-  fetched with no token at all). A redirect to a private, loopback or link-local address, or to a name
-  without a dot or ending in `.local`, `.localhost`, `.home.arpa`, `.internal` or `.localdomain`, is
-  refused unless you name it with `--allow-redirect-host` (see the options below). Names are not
-  looked up for this check.
+  fetched with no token at all). A redirect to a private address, or to a name without a dot or
+  ending in `.local`, `.home.arpa`, `.internal` or `.localdomain`, is refused unless you name its
+  host, and its port when it is not 443, with `--allow-redirect-host` (see the options below). A
+  loopback, link-local or unspecified address, or a loopback name such as `localhost`,
+  `api.localhost` or `localhost.localdomain`, is always refused and cannot be allowed. Names are
+  not looked up for this check.
 - A Manyfold OAuth application that allows the client credentials grant with the `read` scope. Its
   client id and client secret are what the importer signs in with. The importer stops before reading
   anything if Manyfold grants it more than `read`. The token is renewed during a long import, shortly
@@ -73,11 +75,14 @@ Other options:
   arriving.
 - `--upload-idle-timeout <seconds>` (or `PLATEHOUSE_UPLOAD_IDLE_TIMEOUT`) is the same limit for an
   upload that Platehouse stops taking.
-- `--allow-redirect-host <host>` (repeatable, or `MANYFOLD_ALLOW_REDIRECT_HOSTS`, comma-separated)
-  lets a file download be redirected to that private host, for a Manyfold whose object store is on
-  your own network, such as `--allow-redirect-host minio.lan` or `--allow-redirect-host 192.168.1.20`.
-  Give the host only, with no scheme, port or path. The redirect is still https only, still
-  fetched with no token, and still counts toward the 3-redirect limit.
+- `--allow-redirect-host <host>[:<port>]` (repeatable, or `MANYFOLD_ALLOW_REDIRECT_HOSTS`,
+  comma-separated) lets a file download be redirected to that private host, for a Manyfold whose
+  object store is on your own network, such as `--allow-redirect-host minio.lan:9000` or
+  `--allow-redirect-host 192.168.1.20`. With no port it means 443. Give one host per flag, with no
+  scheme or path; an IPv6 address with a port goes in brackets, as `[fd00::1]:9000`. Loopback,
+  link-local and unspecified addresses (such as `127.0.0.1`, `169.254.169.254` or `0.0.0.0`), and
+  loopback names (such as `localhost` or `localhost.localdomain`), cannot be allowed. The redirect
+  is still https only, still fetched with no token, and still counts toward the 3-redirect limit.
 
 ## Running it again
 
@@ -113,8 +118,8 @@ through a filter that removes them.
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                                                                                                                     |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | Every model was handled.                                                                                                                                                                                                                                                                    |
-| 1    | At least one model failed; the report says which and why. Running again finishes what is missing. One failed token renewal fails only the request that needed it; a renewal that grants more than `read`, or a second failure in a row, stops the import after its summary, with this exit. |
-| 2    | The run could not start: a bad argument or address, missing credentials, either server refusing the token or not answering, Manyfold granting more than `read`, or Manyfold's lists could not be read.                                                                                      |
+| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Every model was handled.                                                                                                                                                                                                                                                                                                                                                                                   |
+| 1    | At least one model failed; the report says which and why. Running again finishes what is missing. One failed token renewal fails only the request that needed it; a renewal that grants more than `read`, or a second failure in a row, stops the import after its summary, with this exit. A renewal tried shortly before the token expires, while the token still works, fails nothing if it is refused. |
+| 2    | The run could not start: a bad argument or address, missing credentials, either server refusing the token or not answering, Manyfold granting more than `read`, or Manyfold's lists could not be read.                                                                                                                                                                                                     |

@@ -6,6 +6,10 @@ All notable changes to Platehouse are recorded here. The format follows
 
 ## [0.1.2] - unreleased
 
+**Before you upgrade**
+
+- Importer: `--allow-redirect-host` (and `MANYFOLD_ALLOW_REDIRECT_HOSTS`) without a port now means port 443 only. If your object store listens on another port, add it: write `minio.lan:9000`, not `minio.lan` ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+
 ### Added
 
 - Each release now gets a GitHub Release page. Once both images of a release are published, a workflow opens a draft with the images, their digests and the changelog links filled in, and the maintainer completes and publishes it ([#496](https://github.com/jonathanmcohen/platehouse/issues/496)).
@@ -20,6 +24,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - When the slicer runs out of memory, the kernel now stops the render, slice or conversion, not the slicer itself ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - When the slicer's sandbox is off because of the kernel, Activity now says which cause it is: a kernel older than Linux 6.12, Landlock turned off in the kernel or blocked by the container runtime, or a 6.12 kernel without the 2025 Landlock fix. Pictures, renders and estimates turned off for this reason now say the kernel does not offer the sandbox they need, and point to Activity ([#498](https://github.com/jonathanmcohen/platehouse/issues/498)).
 - The slicer image moves to OrcaSlicer 2.5.3, which places a plate laid out for a bigger printer on your bed itself and no longer leaves out objects that sat off the bed ([#520](https://github.com/jonathanmcohen/platehouse/issues/520)).
+- A crafted .3mf plate now stops sooner when opened in 3D, so it holds up other 3D views for a few seconds instead of up to half a minute. Real projects, including big multi-plate ones, are not affected ([#504](https://github.com/jonathanmcohen/platehouse/issues/504)).
 
 ### Fixed
 
@@ -38,12 +43,16 @@ All notable changes to Platehouse are recorded here. The format follows
 - Saving My printers no longer fails after the list was saved when the job that queues the new printer's plates cannot be sent; the next check, within 10 minutes, queues them ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 - The wait shown after adding a printer counts the work already queued ahead of it ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 - The MakerWorld description upgrade stops with time to spare when a lock renewal fails and the next one hangs, instead of only once the lock has run out ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
+- When an import stops because the Manyfold token cannot be renewed, the report now lists the files already uploaded for the model it stopped on ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+- A .3mf plate's 3D view now finds model parts whose names use non-ASCII characters, percent-encoding or different letter case, as written by tools other than Bambu Studio ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
 
 ### Security
 
 - Sign out everywhere can also revoke the API tokens made before Platehouse 0.1.1, whose maker is unknown, with a second box in its dialog. Ticking it needs a sign-in from the last 5 minutes, also when signing yourself out, because those tokens may be anyone's. Cutting someone off no longer needs a hand step for them.
 - The slicer reads OrcaSlicer's results in a way a leftover process cannot redirect ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - The slicer's start-up check now also proves that a render cannot read another job's folder or the slicer's process information, and the STEP converter may run only the system libraries it needs ([#492](https://github.com/jonathanmcohen/platehouse/issues/492), [#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
+- The importer's `--allow-redirect-host` now allows a host on one port only: `host:port`, or 443 when no port is given. It refuses loopback, link-local and unspecified addresses, wildcards, brackets around a name, and several hosts in one flag. If you allowed an object store on another port, add the port, for example `--allow-redirect-host minio.lan:9000` ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+- The importer treats a redirect to the bare name `home.arpa` as private, like names ending in `.home.arpa` ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
 
 ## [0.1.1] - 2026-11-24
 

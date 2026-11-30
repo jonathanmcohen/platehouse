@@ -127,6 +127,52 @@ export async function listEntries(zip: yauzl.ZipFile): Promise<Map<string, yauzl
   return entries;
 }
 
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** A hex digit's value, or -1. */
+function hexValue(byte: number): number {
+  if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+  if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
+  if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
+  return -1;
+}
+
+/** UTF-8 text, or null when the bytes are not UTF-8. */
+function strictUtf8(bytes: Uint8Array): string | null {
+  try {
+    return STRICT_UTF8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The name a part is compared by: the bytes percent-decoded, read as UTF-8,
+ * with only the ASCII letters A-Z lowercased (no other case folding, no
+ * Unicode normalisation). Null when the name cannot be a part name: the
+ * bytes, or the bytes once decoded, are not UTF-8; a % is not followed by
+ * two hex digits; or an escape decodes to /, \ or NUL, which would split or
+ * end a segment. It never throws, and holds at most bytes.length bytes.
+ */
+export function canonicalPartName(bytes: Uint8Array): string | null {
+  if (strictUtf8(bytes) === null) return null;
+  const out = new Uint8Array(bytes.length);
+  let length = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    let byte = bytes[i] as number;
+    if (byte === 0x25 /* % */) {
+      const high = hexValue(bytes[i + 1] ?? -1);
+      const low = hexValue(bytes[i + 2] ?? -1);
+      if (high < 0 || low < 0) return null;
+      byte = high * 16 + low;
+      if (byte === 0x2f || byte === 0x5c || byte === 0x00) return null;
+      i += 2;
+    }
+    out[length++] = byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
+  }
+  return strictUtf8(out.subarray(0, length));
+}
+
 /**
  * Lists every entry once, in directory order, a duplicated name each time.
  *

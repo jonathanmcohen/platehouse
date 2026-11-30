@@ -24,6 +24,9 @@ export const LICENCE_STEP = "licences-from-makerworld-1";
 /** What a run did with one model, as counted in LicenceFillResult. */
 export type LicenceOutcome = "filled" | "none" | "kept" | "unreadable";
 
+/** The outcomes the licence fill counts, which its totals hold. */
+export const LICENCE_OUTCOMES: readonly LicenceOutcome[] = ["filled", "none", "kept", "unreadable"];
+
 /** Every outcome an upgrade step counts: this fill's and the description re-conversion's. */
 export type StepOutcome = LicenceOutcome | "changed" | "unchanged";
 
@@ -64,7 +67,7 @@ export interface LicenceStore
   /** Adds one model's outcome to the step's counts, the model as the last counted. */
   count(name: string, modelId: string, outcome: LicenceOutcome): Promise<void>;
   /** Records the step finished with every count its runs made, and gives those totals. */
-  finishStep(name: string): Promise<LicenceFillResult>;
+  finishStep(name: string, outcomes: readonly LicenceOutcome[]): Promise<LicenceFillResult>;
   /**
    * Models with no licence, no licence note and no purge begun, with a stored
    * .3mf, in id order, after the id given (null for the first page).
@@ -197,7 +200,7 @@ export function createLicenceFill(deps: {
           if (page.length < batch) break;
           after = (page.at(-1) as { modelId: string }).modelId;
         }
-        const result = await store.finishStep(LICENCE_STEP);
+        const result = await store.finishStep(LICENCE_STEP, LICENCE_OUTCOMES);
         log(
           "platehouse: MakerWorld licences filled in from their .3mf files: " +
             `${result.checked} checked, ${result.filled} filled, ${result.none} name none, ` +

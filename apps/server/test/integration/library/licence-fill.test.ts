@@ -98,6 +98,7 @@ describe("a licence fill run", () => {
     expect(after.licenseSpdx).toBe("CC-BY-ND-4.0");
     expect(after.licenseNote).toBeNull();
     expect(after.descriptionMd).toBe(before.descriptionMd);
+    expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
     expect(await row(footer.modelId)).toMatchObject({
       licenseSpdx: null,
       licenseNote: "License on MakerWorld: Standard Digital File License",

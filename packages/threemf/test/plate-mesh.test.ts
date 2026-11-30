@@ -309,6 +309,245 @@ describe("readPlateMesh on a split file (meshes in 3D/Objects/*.model)", () => {
   });
 });
 
+describe("part names", () => {
+  /** A part whose object 1 is a box of `size` mm. */
+  const boxPart = (name: string, size: number): ZipEntry => ({
+    name,
+    data: modelXml([meshObject(1, boxMesh(size))], null),
+  });
+  /**
+   * A p:path can be on a component or on the build item itself, and a build
+   * item is found for the plate either as every item (settings with no plate
+   * blocks) or by a plate block's model instance.
+   */
+  const VIAS = ["component", "item", "plate item"] as const;
+
+  /**
+   * A file whose build item names object 1 of the part at `path`, through a
+   * component of root object 10 or through the item itself, which with
+   * "plate item" a plate block places. With `plain`, a 5 mm box in the root
+   * is placed too.
+   */
+  function naming(
+    path: string,
+    parts: ZipEntry[],
+    via: (typeof VIAS)[number],
+    plain = false,
+  ): string {
+    const resources: string[] = [];
+    const build: string[] = [];
+    if (via === "component") {
+      resources.push(componentObject(10, [{ objectId: 1, path }]));
+      build.push(buildItem(10));
+    } else {
+      build.push(`<item objectid="1" p:path="${path}" printable="1"/>`);
+    }
+    if (plain) {
+      resources.push(meshObject(20, boxMesh(5)));
+      build.push(buildItem(20, moved(200, 0)));
+    }
+    const instances: Array<[number, number]> = plain
+      ? [
+          [1, 0],
+          [20, 0],
+        ]
+      : [[1, 0]];
+    const plates = via === "plate item" ? [{ index: 1, instances }] : [];
+    return file([
+      { name: ROOT, data: modelXml(resources, build) },
+      { name: SETTINGS, data: settingsXml([], plates) },
+      { name: PROJECT, data: projectJson(["#C12E1F"]) },
+      ...parts,
+    ]);
+  }
+
+  /** The size of each piece shown: the largest coordinate of its box. */
+  const sizesOf = async (path: string): Promise<number[]> =>
+    (await readPlateMesh(path, 1)).pieces.map((p) => Math.max(...p.positions));
+
+  it("a raw UTF-8 path finds a raw UTF-8 entry", async () => {
+    for (const via of VIAS) {
+      const path = naming("/3D/Objects/été.model", [boxPart("3D/Objects/été.model", 10)], via);
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("a percent-encoded path finds a raw UTF-8 entry", async () => {
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/%C3%A9t%C3%A9.model",
+        [boxPart("3D/Objects/été.model", 10)],
+        via,
+      );
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("lowercase hex works the same", async () => {
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/%c3%a9t%c3%a9.model",
+        [boxPart("3D/Objects/été.model", 10)],
+        via,
+      );
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("a raw path finds a percent-encoded entry", async () => {
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/été.model",
+        [boxPart("3D/Objects/%C3%A9t%C3%A9.model", 10)],
+        via,
+      );
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("a path differing only in ASCII case finds its entry", async () => {
+    for (const via of VIAS) {
+      const path = naming("/3D/objects/Part.model", [boxPart("3D/Objects/part.model", 10)], via);
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it.each([
+    ["an escaped slash inside a segment", "/3D/Objects%2Fpart.model", "3D/Objects/part.model"],
+    ["an escaped byte that is not UTF-8", "/3D/Objects/part%FF.model", "3D/Objects/partÿ.model"],
+    ["a lone percent sign", "/3D/Objects/Part%.model", "3D/Objects/part%.model"],
+  ])("a path with %s is a missing part, never a throw", async (_label, path, entry) => {
+    for (const via of VIAS) {
+      const file = naming(path, [boxPart(entry, 10)], via, true);
+      expect(await sizesOf(file), via).toEqual([5]);
+    }
+  });
+
+  it("of two equivalent entries, the first in the directory is read", async () => {
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/part.model",
+        [boxPart("3D/Objects/Part.model", 10), boxPart("3D/Objects/PART.model", 40)],
+        via,
+      );
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("an entry name that is not UTF-8 neither throws nor matches", async () => {
+    // 0x82 is é in the old DOS code page, and never a whole character in UTF-8.
+    const ascii = (text: string): number[] => [...Buffer.from(text, "latin1")];
+    const rawName = Buffer.from([...ascii("3D/Objects/"), 0x82, ...ascii(".model")]);
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/é.model",
+        [{ ...boxPart("not used", 10), rawName }],
+        via,
+        true,
+      );
+      expect(await sizesOf(path), via).toEqual([5]);
+    }
+  });
+
+  it("a path holding a lone surrogate does not match the replacement character", async () => {
+    // &#xD800; decodes to half a surrogate pair, which has no UTF-8 form;
+    // encoding it would give U+FFFD and find this entry.
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/&#xD800;.model",
+        [boxPart("3D/Objects/�.model", 10)],
+        via,
+        true,
+      );
+      expect(await sizesOf(path), via).toEqual([5]);
+    }
+  });
+
+  it("the root and the config entries are found in another letter case", async () => {
+    const root = modelXml(
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(20))],
+      [buildItem(1), buildItem(2, moved(100, 0))],
+    );
+    const settings = settingsXml(
+      [
+        { id: 1, extruder: 1 },
+        { id: 2, extruder: 2 },
+      ],
+      [
+        { index: 1, instances: [[1, 0]] },
+        { index: 2, instances: [[2, 0]] },
+      ],
+    );
+    const project = projectJson(["#C12E1F", "#2850E0"]);
+    const path = file([
+      { name: "3D/3DModel.MODEL", data: root },
+      { name: "metadata/Model_Settings.config", data: settings },
+      { name: "METADATA/project_settings.CONFIG", data: project },
+    ]);
+    let report: PlateMeshBudgetReport | undefined;
+    const mesh = await readPlateMesh(path, 2, { onBudget: (r) => (report = r) });
+    // Plate 2's object only, in filament 2's colour.
+    expect(mesh.pieces.map((p) => [Math.max(...p.positions), p.colour])).toEqual([[20, "#2850E0"]]);
+    // Each entry inflated once: the root found under its other spelling is
+    // the part the walk takes, not read again.
+    expect(report?.inflatedBytes).toBe(root.length + settings.length + project.length);
+  });
+
+  it("a Bambu-layout file costs what it did", async () => {
+    // The split layout with every entry the reader looks for under its exact
+    // name: the raw lookups find them all, so no index of the names is built.
+    const OBJ1 = "/3D/Objects/object_1.model";
+    const OBJ2 = "/3D/Objects/object_2.model";
+    const path = split({
+      root: [
+        componentObject(10, [
+          { objectId: 1, path: OBJ1, transform: IDENTITY },
+          { objectId: 2, path: OBJ1, transform: moved(3, 3, 10) },
+          { objectId: 3, path: OBJ1, transform: IDENTITY },
+        ]),
+        componentObject(20, [{ objectId: 1, path: OBJ2, transform: moved(5, 0, 0) }]),
+      ],
+      build: [
+        buildItem(10, moved(100, 50, 0)),
+        buildItem(10, moved(140, 50, 0)),
+        buildItem(20, "0 1 0 -1 0 0 0 0 1 400 0 0"),
+      ],
+      parts: {
+        "3D/Objects/object_1.model": modelXml(
+          [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4)), meshObject(3, boxMesh(30))],
+          null,
+        ),
+        "3D/Objects/object_2.model": modelXml([meshObject(1, boxMesh(8))], null),
+      },
+      objects: [
+        {
+          id: 10,
+          extruder: 1,
+          parts: [{ id: 1 }, { id: 2, extruder: 2 }, { id: 3, subtype: "modifier_part" }],
+        },
+        { id: 20, extruder: 2 },
+      ],
+      plates: [
+        {
+          index: 1,
+          instances: [
+            [10, 0],
+            [10, 1],
+          ],
+        },
+        { index: 2, instances: [[20, 0]] },
+      ],
+    });
+    let report: PlateMeshBudgetReport | undefined;
+    await readPlateMesh(path, 1, { onBudget: (r) => (report = r) });
+    // Recorded before part names were compared the OPC way.
+    expect({ work: report?.work, walkSteps: report?.walkSteps }).toEqual({
+      work: 5503,
+      walkSteps: 22,
+    });
+  });
+});
+
 describe("readPlateMesh colours each object by its filament", () => {
   function oneBox(objects: SettingsObject[], colours: string[] | null): string {
     return file([
@@ -542,11 +781,37 @@ describe("readPlateMesh limits", () => {
     }
   });
 
+  it("a big real-shaped project reads with room to spare", async () => {
+    // One part holds five boxes and an assembly of them; the root has 2,000
+    // build items placing the assembly, so 10,000 meshes are placed, at the
+    // instances limit. The walk's budget is 20,000,000 steps and this takes
+    // under 1% of it.
+    const OBJ = "/3D/Objects/object_1.model";
+    const boxes = [1, 2, 3, 4, 5].map((id) => meshObject(id, boxMesh(id + 4)));
+    const assembly = componentObject(
+      6,
+      [1, 2, 3, 4, 5].map((objectId) => ({ objectId, transform: moved(objectId * 10, 0) })),
+    );
+    const items = Array.from({ length: 2_000 }, (_, i) => buildItem(7, moved(i * 100, 0)));
+    const path = split({
+      root: [componentObject(7, [{ objectId: 6, path: OBJ }])],
+      build: items,
+      parts: { "3D/Objects/object_1.model": modelXml([...boxes, assembly], null) },
+      objects: [{ id: 7, extruder: 1 }],
+      plates: [{ index: 1, instances: items.map((_, i): [number, number] => [7, i]) }],
+    });
+    expect(PLATE_MESH_LIMITS.instances).toBe(10_000);
+    let report: PlateMeshBudgetReport | undefined;
+    const mesh = await readPlateMesh(path, 1, { onBudget: (r) => (report = r) });
+    expect(mesh.instances).toHaveLength(10_000);
+    expect(report?.walkSteps).toBeLessThan(200_000);
+  });
+
   it("the largest mesh the triangle limit accepts fits the character budget, read twice", async () => {
     // Character work and component-walk steps are budgeted apart, so an
     // ordinary large mesh is never refused for the characters it takes.
     expect(PLATE_MESH_LIMITS.work).toBe(2_000_000_000);
-    expect(PLATE_MESH_LIMITS.walkSteps).toBe(200_000_000);
+    expect(PLATE_MESH_LIMITS.walkSteps).toBe(20_000_000);
     // A grid of about 200,000 triangles with decimal coordinates, as a
     // slicer writes them; its work per triangle, scaled to the largest
     // mesh and doubled (a part may be read twice), must fit.
