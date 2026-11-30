@@ -9,6 +9,9 @@
 // that are not a list, which makes the trash page throw while rendering.
 // The fallback shows inside the shell and takes focus, which was on the body.
 //
+// The upload dialog is checked open over the library in both themes, with
+// the page behind it inert.
+//
 // A clean axe run is required, but it is not proof of accessibility on its
 // own: axe cannot see whether a page works by keyboard, so keyboard.spec.ts
 // walks the keyboard path.
@@ -55,6 +58,26 @@ for (const theme of ["dark", "light"] as const) {
       page.locator("header").getByRole("button", { name: "Add", exact: true }),
     ).toBeVisible();
     await expect(alert).toBeFocused();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const results = await new AxeBuilder({ page }).analyze();
+    const found = results.violations.map((v) => ({
+      rule: v.id,
+      impact: v.impact,
+      help: v.help,
+      nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")),
+    }));
+    expect(found, JSON.stringify(found, null, 2)).toEqual([]);
+  });
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`axe: upload dialog in ${theme} has no violations`, async ({ page, context }) => {
+    const library = AXE_PAGES[0];
+    if (library === undefined) throw new Error("no library page");
+    await context.addCookies([{ name: "ph_theme", value: theme, url: ORIGIN }]);
+    await openPage(page, library);
+    await page.locator("header").getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Add files" })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const results = await new AxeBuilder({ page }).analyze();
     const found = results.violations.map((v) => ({

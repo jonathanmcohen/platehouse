@@ -1421,3 +1421,51 @@ describe("the upload dialog isolates the page", () => {
     expect(onClose).toHaveBeenCalled();
   });
 });
+
+async function press(el: Element, key: string, init: KeyboardEventInit = {}): Promise<void> {
+  await act(async () => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+  });
+  await settle();
+}
+
+// With no rows, the dialog's first stop is Choose files and its last is
+// Upload (aria-disabled, as nothing is ready). The hidden file input before
+// Choose files cannot take focus, so it is never a stop.
+describe("Tab stays inside the upload dialog", () => {
+  async function showEmpty() {
+    const { start, fetchResult } = stubUploads(duplicateUnlessAllowed);
+    await render(
+      inRouter(
+        <UploadDialog open files={[]} onClose={() => {}} start={start} fetchResult={fetchResult} />,
+      ),
+    );
+  }
+
+  test("Tab on the last control goes to the first, never to the hidden file input", async () => {
+    await showEmpty();
+    const upload = button(/^Upload/);
+    expect(upload.getAttribute("aria-disabled")).toBe("true");
+    upload.focus();
+    await press(upload, "Tab");
+    expect(document.activeElement).toBe(button(/^Choose files$/));
+  });
+
+  test("Shift+Tab on the first control goes to the last", async () => {
+    await showEmpty();
+    const choose = button(/^Choose files$/);
+    choose.focus();
+    await press(choose, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(button(/^Upload/));
+  });
+
+  test("Shift+Tab on the panel itself goes to the last control", async () => {
+    await showEmpty();
+    const panel = container.querySelector<HTMLElement>('[role="dialog"]');
+    if (panel === null) throw new Error("no dialog");
+    panel.focus();
+    expect(document.activeElement).toBe(panel);
+    await press(panel, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(button(/^Upload/));
+  });
+});
