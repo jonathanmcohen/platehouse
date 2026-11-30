@@ -32,4 +32,16 @@ describe("the frozen converters give exactly their recorded output", () => {
       ),
     ).toEqual(same("Before\n\nMembershipHiafter"));
   });
+
+  it("gives each version its own output where they differ", () => {
+    const outputs = earlierConversions(
+      "<p>Fish &amp; chips</p><p><b>Note:</b>Use</p><boostme><boosttitle>Boost Me</boosttitle><boostcontent>Hi</boostcontent></boostme>",
+    );
+    expect(outputs).toEqual([
+      { version: 1, markdown: "Fish & chips\n\n**Note:**Use\n\nBoost MeHi" },
+      { version: 2, markdown: "Fish & chips\n\nNote:Use\n\nBoost MeHi" },
+      { version: 3, markdown: "Fish & chips\n\nNote:Use\n\nBoost Me\n\nHi" },
+    ]);
+    expect(new Set(outputs.map((o) => o.markdown)).size).toBe(3);
+  });
 });

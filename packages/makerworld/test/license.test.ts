@@ -21,6 +21,13 @@ const FOOTER_ROWS: Array<[string, string]> = [
 ];
 
 describe("mapLicense", () => {
+  it("removes a format character before collapsing the space around it", () => {
+    expect(mapLicense("a \u200b b")).toEqual({
+      footer: "License on MakerWorld: a b",
+      unknown: true,
+    });
+  });
+
   it.each(SPDX_ROWS)("licence table maps exactly: mapLicense(%j)", (value, spdx) => {
     expect(mapLicense(value)).toStrictEqual({ spdx });
   });
