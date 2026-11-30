@@ -291,6 +291,31 @@ describe("the Manyfold token", () => {
     expect(asked).toBe(3);
   });
 
+  it("an early renewal refused while the token holds, then one refused 401, fails only that model", async () => {
+    const s = setup(library(), { now: jumped(590_000) });
+    let asked = 0;
+    server.use(
+      http.post(`${MANYFOLD}/oauth/token`, () => {
+        asked++;
+        if (asked === 2 || asked === 3) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          access_token: s.manyfold.accessToken,
+          expires_in: 600,
+          scope: "read",
+        });
+      }),
+      http.get(`${MANYFOLD}/models/m2`, () => new HttpResponse(null, { status: 401 }), {
+        once: true,
+      }),
+    );
+    const r = await s.run(["--apply"]);
+    expect(r.code).toBe(1);
+    expect(r.report?.models.map((m) => m.outcome)).toEqual(["imported", "failed", "imported"]);
+    expect(r.output).not.toContain("stopped:");
+    expect(r.output).toContain("using the current token, trying again later");
+    expect(asked).toBe(3);
+  });
+
   it("a failed early renewal, while the token still holds, does not fail anything", async () => {
     const s = setup(library(), { now: jumped(590_000) });
     let asked = 0;
@@ -439,6 +464,36 @@ describe("file downloads", () => {
     expect(rawAuth).toEqual([`Bearer ${s.manyfold.accessToken}`]);
   });
 
+  it("a 401 on a redirect hop back to Manyfold renews once and retries that hop", async () => {
+    const s = setup(library(), { now: jumped(120_000) });
+    const hopAuth: Array<string | null> = [];
+    server.use(
+      http.get(
+        `${MANYFOLD}/models/m3/model_files/f5.3mf`,
+        () =>
+          new HttpResponse(null, {
+            status: 302,
+            headers: { location: "https://manyfold.example.test/models/m3/raw/air-dry.3mf" },
+          }),
+        { once: true },
+      ),
+      http.get(`${MANYFOLD}/models/m3/raw/air-dry.3mf`, ({ request }) => {
+        const auth = request.headers.get("authorization");
+        hopAuth.push(auth);
+        if (auth === `Bearer ${s.manyfold.accessToken}`)
+          return new HttpResponse(null, { status: 401 });
+        const f = library().models[2]?.files[0];
+        return new HttpResponse(new Uint8Array(f?.bytes ?? Buffer.alloc(0)));
+      }),
+    );
+    const r = await s.run(["--apply"]);
+    expect(r.code).toBe(0);
+    expect(s.manyfold.tokenRequests).toHaveLength(2);
+    expect(hopAuth).toEqual([`Bearer ${s.manyfold.accessToken}`, `Bearer ${s.manyfold.tokens[1]}`]);
+    const m3 = r.report?.models.find((m) => m.manyfoldId === "m3");
+    expect(m3?.files[0]?.status).toBe("imported");
+  });
+
   // A non-https redirect is always refused. That holds on Manyfold's own
   // host too: the redirect is not upgraded to https and followed.
   it("refuse an http:// redirect to Manyfold's own host and import nothing for that file", async () => {
@@ -577,7 +632,9 @@ describe("file downloads", () => {
     const file = r.report?.models
       .find((m) => m.manyfoldId === "m3")
       ?.files.find((f) => f.name === "empty.3mf");
-    expect(file?.status).not.toBe("failed");
+    expect(file).toBeDefined();
+    expect(file?.status).toBe("imported");
+    expect(file?.storedSize).toBe(0);
   });
 
   it("refuse a private address the object store redirects to", async () => {

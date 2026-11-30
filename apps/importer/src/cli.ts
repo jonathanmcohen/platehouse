@@ -320,7 +320,8 @@ function dryRun(plan: ModelPlan, base: { manyfoldId: string; name: string }): Mo
 async function importModel(
   ctx: Context,
   entry: { id: string; url: string; name: string },
-): Promise<ModelResult> {
+): Promise<{ result: ModelResult; stop: string | null }> {
+  const done = (result: ModelResult) => ({ result, stop: null });
   const fallback = { manyfoldId: entry.id, name: entry.name, newModel: false, files: [] };
   let source: SourceModel;
   let existing: PlatehouseModel | undefined;
@@ -329,25 +330,28 @@ async function importModel(
     source = await sourceOf(ctx.manyfold, model, ctx.nameOf);
     existing = await ctx.platehouse.findByExternalRef(externalRefFor(source.id));
   } catch (error) {
-    if (error instanceof TokenRenewalError) throw error;
-    return { ...fallback, outcome: "failed", reason: message(error) };
+    if (error instanceof TokenRenewalError) {
+      const stop = message(error);
+      return { result: { ...fallback, outcome: "failed", reason: stop }, stop };
+    }
+    return done({ ...fallback, outcome: "failed", reason: message(error) });
   }
   if (source.name.trim() === "") {
-    return { ...fallback, outcome: "failed", reason: "the Manyfold model has no name" };
+    return done({ ...fallback, outcome: "failed", reason: "the Manyfold model has no name" });
   }
   let plan = planModel(source, existing);
   const base = { manyfoldId: source.id, name: source.name };
   if (plan.refused !== null) {
     // Platehouse would refuse the create with 400 (plan.ts), in either mode.
-    return {
+    return done({
       ...base,
       newModel: false,
       outcome: "failed",
       reason: `cannot be made in Platehouse: ${plan.refused}`,
       files: plannedRows(plan, "the model cannot be made"),
-    };
+    });
   }
-  if (ctx.mode === "dry run") return dryRun(plan, base);
+  if (ctx.mode === "dry run") return done(dryRun(plan, base));
 
   let modelId: string;
   let newModel = false;
@@ -355,13 +359,13 @@ async function importModel(
     try {
       const made = await ctx.platehouse.createModel(plan.create);
       if ("exists" in made) {
-        return {
+        return done({
           ...base,
           newModel: false,
           outcome: "skipped",
           reason: "in Platehouse's trash; not imported again (restore it there to finish it)",
           files: plannedRows(plan, "its model is in Platehouse's trash"),
-        };
+        });
       }
       if ("found" in made) {
         // Not made by this POST, and it may already hold files: plan against
@@ -374,13 +378,13 @@ async function importModel(
         newModel = true;
       }
     } catch (error) {
-      return {
+      return done({
         ...base,
         newModel: false,
         outcome: "failed",
         reason: `could not make the model: ${message(error)}`,
         files: plannedRows(plan, "the model could not be made"),
-      };
+      });
     }
   } else if (existing !== undefined) {
     modelId = existing.id;
@@ -408,7 +412,8 @@ async function importModel(
   }
 
   const files: FileRow[] = [];
-  for (const f of plan.files) {
+  let stop: string | null = null;
+  for (const [i, f] of plan.files.entries()) {
     const { filename, contentSize } = f.file;
     if (f.action !== "import" || contentSize === null) {
       files.push(...plannedRows({ ...plan, files: [f] }));
@@ -419,7 +424,18 @@ async function importModel(
       // A SizeMismatch's message starts with SIZE_MISMATCH.
       bytes = await ctx.manyfold.download(f.file.contentUrl, contentSize);
     } catch (error) {
-      if (error instanceof TokenRenewalError) throw error;
+      if (error instanceof TokenRenewalError) {
+        // Every file after this one would fail the same way: the rest are
+        // listed as not attempted, and the run stops after this model.
+        stop = message(error);
+        files.push(row(filename, contentSize, "failed", { reason: stop }));
+        for (const later of plan.files.slice(i + 1)) {
+          files.push(
+            ...plannedRows({ ...plan, files: [later] }, "the run stopped before this file"),
+          );
+        }
+        break;
+      }
       files.push(row(filename, contentSize, "failed", { reason: message(error) }));
       continue;
     }
@@ -441,10 +457,12 @@ async function importModel(
       files.push(row(filename, contentSize, "failed", { reason: `upload: ${message(error)}` }));
     }
   }
-  return noting(
+  const result = noting(
     outcomeOf({ ...base, newModel, files }, changed, problems, "nothing missing"),
     plan,
   );
+  if (stop !== null) return { result: { ...result, outcome: "failed", reason: stop }, stop };
+  return done(result);
 }
 
 export async function run(options: RunOptions): Promise<RunResult> {
@@ -676,13 +694,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
     let stopped: string | null = null;
     for (const [i, entry] of entries.entries()) {
       let result: ModelResult;
-      let stop = false;
+      let stop: string | null = null;
       try {
-        result = await importModel(ctx, entry);
+        ({ result, stop } = await importModel(ctx, entry));
       } catch (error) {
-        // A token that cannot be renewed ends the run: every model left
-        // would fail the same way. This model is reported, then the summary.
-        stop = error instanceof TokenRenewalError;
         result = {
           manyfoldId: entry.id,
           name: entry.name,
@@ -691,11 +706,16 @@ export async function run(options: RunOptions): Promise<RunResult> {
           newModel: false,
           files: [],
         };
-        if (stop) stopped = message(error);
       }
+      // A token that cannot be renewed ends the run: every model left would
+      // fail the same way. The model is reported with what it did, then the
+      // summary.
       report.models.push(result);
       for (const line of modelLines(result, i, entries.length)) out(line);
-      if (stop) break;
+      if (stop !== null) {
+        stopped = stop;
+        break;
+      }
     }
     out("");
     for (const line of summaryLines(report)) out(line);
