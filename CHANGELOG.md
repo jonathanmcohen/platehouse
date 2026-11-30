@@ -50,6 +50,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - The upload summary is now announced for files that resumed by themselves after the connection came back ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - If the library cannot be refreshed after an upload or a bulk action, the cards stay on screen with a message and Try again, so keyboard focus is not lost ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - Empty trash's confirmation says "on every page" only when the trash has more than one page ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- In the trash, a page change that fails now puts focus on the error, and a page past the end no longer flashes "Loading the trash." ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 
 ### Security
 

@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, type ReactNode, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CollectionsPage } from "../src/collections/CollectionsPage";
 import { CreatorsPage } from "../src/creators/CreatorsPage";
@@ -1964,6 +1964,20 @@ describe("the settings page", () => {
   });
 });
 
+/** The router's navigate, kept by Nav so a test can go Back. */
+let navigated: ReturnType<typeof useNavigate> = () => {};
+function Nav() {
+  navigated = useNavigate();
+  return null;
+}
+
+/** The address's query as the page sees it, kept by Where. */
+let search: string | undefined;
+function Where() {
+  search = useLocation().search;
+  return null;
+}
+
 describe("the trash", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -2027,21 +2041,56 @@ describe("the trash", () => {
     expect(active.textContent).toBe("Page 2 of 2");
   });
 
-  test("restoring the last model of the last page never flashes the empty trash, and the address follows the page served", async () => {
+  test("a pager click whose read fails puts focus on the error, and a later load leaves focus be", async () => {
     state.trash = trashOf(101);
-    await show("/trash?page=2", <TrashPage />);
+    await show(
+      "/trash",
+      <>
+        <TrashPage />
+        <Nav />
+      </>,
+    );
+    failing.add("GET /app/api/trash");
+    await click(pageLink(2));
+    const active = document.activeElement as HTMLElement;
+    expect(active.tagName).toBe("P");
+    expect(active.tabIndex).toBe(-1);
+    expect(active.textContent).toBe("This is unavailable right now. Try again in a moment.");
+
+    failing.delete("GET /app/api/trash");
+    const empty = button("Empty trash");
+    await act(async () => empty.focus());
+    await act(async () => navigated(-1));
+    await settle();
+    expect(text()).toContain("Model 0");
+    expect(document.activeElement).toBe(empty);
+  });
+
+  test("restoring the last model of the last page never flashes the empty trash or Loading, and the address keeps the page asked for", async () => {
+    state.trash = trashOf(101);
+    search = undefined;
+    await show(
+      "/trash?page=2",
+      <>
+        <TrashPage />
+        <Where />
+      </>,
+    );
     expect(text()).toContain("Model 100");
     let flashed = false;
     const watcher = new MutationObserver(() => {
-      if (text().includes("The trash is empty.")) flashed = true;
+      if (text().includes("The trash is empty.") || text().includes("Loading the trash.")) {
+        flashed = true;
+      }
     });
     watcher.observe(document.body, { childList: true, subtree: true, characterData: true });
     await click(button("Restore Model 100"));
     watcher.disconnect();
     expect(flashed).toBe(false);
     expect(text()).toContain("Model 99");
-    expect(text()).not.toContain("The trash is empty.");
-    expect(callsTo("GET", "/app/api/trash")).toHaveLength(1);
+    expect(search).toBe("?page=2");
+    expect(callsTo("GET", "/app/api/trash")).toHaveLength(0);
+    expect(callsTo("GET", "/app/api/trash?page=2")).toHaveLength(2);
   });
 
   test("the trash shows no pager when everything fits on one page", async () => {

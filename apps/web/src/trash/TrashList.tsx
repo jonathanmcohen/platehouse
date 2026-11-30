@@ -31,16 +31,17 @@
 // lives in the address (?page= on /trash, ?trashPage= in Settings, beside its
 // own ?view=), and the library's Pager shows when there is more than one.
 // After a restore or Empty trash the same page is read again; a page past
-// the end comes back as the last page, and the address is changed to that
-// page (replacing the entry, so Back does not return to the past-the-end
-// one). When the pager loads another page the list and the pager unmount, so
-// focus would fall to the page body: it goes to the status line instead,
-// which then says "Page N of M". Restoring the last model of the last page
+// the end comes back as the last page; the pager follows the page served, and
+// the address keeps the page asked for, which a reload clamps the same way.
+// When the pager loads another page the list and the pager unmount, so focus
+// would fall to the page body: it goes to the status line instead, which then
+// says "Page N of M". When a page change fails, focus goes to the error,
+// because the pager link has gone. Restoring the last model of the last page
 // keeps its row until the read again answers, so the trash never shows as
 // empty for a moment. Empty trash's count is the whole trash, not the page on
 // screen, because the cutoff covers every page.
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import { ENGLISH_I18N, type I18n, useI18n } from "../i18n/I18n";
 import { Pager } from "../library/Pager";
 import { pageFrom } from "../library/paging";
@@ -90,7 +91,6 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   const { t, rich } = i18n;
   const [params] = useSearchParams();
   const { pathname } = useLocation();
-  const navigate = useNavigate();
   const asked = pageFrom(params.get(pageParam));
   const trash = useAppApi<TrashListing>(asked > 1 ? `/trash?page=${asked}` : "/trash");
   const hrefFor = (page: number) => {
@@ -114,6 +114,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   const [error, setError] = useState<string | undefined>(undefined);
   const emptyButton = useRef<HTMLButtonElement>(null);
   const statusLine = useRef<HTMLParagraphElement>(null);
+  const errorLine = useRef<HTMLParagraphElement>(null);
   /** Where focus goes when the dialog closes: the button, or the result after a success. */
   const emptyReturn = useRef<HTMLElement | null>(null);
   /** The models whose Restore is running. */
@@ -135,8 +136,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
    * the job. Null when none is followed.
    */
   const [following, setFollowing] = useState<{ start: number; since: string | null } | null>(null);
-  // Runs once per arrival of data; asked, following, t and the address are
-  // read as they are then.
+  // Runs once per arrival of data; following and t are read as they are then.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per arrival of data.
   useEffect(() => {
     if (arrived === undefined) return;
@@ -159,9 +159,17 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
       setStatus(t("trash.pageOf", { page: arrived.page, count: arrived.pageCount }));
       statusLine.current?.focus();
     }
-    // A page past the end was served as the last page: the address follows it.
-    if (arrived.page < asked) navigate(hrefFor(arrived.page), { replace: true });
   }, [arrived]);
+
+  // A page change that failed: the pager has gone with the list, so focus
+  // goes to the error rather than fall to the page body. A poll's failed
+  // refresh moves nothing: the pager was not followed.
+  const failed = trash.error;
+  useEffect(() => {
+    if (failed === undefined || !pagerFollowed.current) return;
+    pagerFollowed.current = false;
+    errorLine.current?.focus();
+  }, [failed]);
 
   // While the job runs or the page follows it, read the listing again. Not
   // while the tab is hidden: one read when it is shown again, then on.
@@ -266,7 +274,9 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
         </p>
       )}
       {trash.error === undefined ? null : (
-        <p className="studio-alert studio-alert-alert">{trash.error}</p>
+        <p ref={errorLine} tabIndex={-1} className="studio-alert studio-alert-alert">
+          {trash.error}
+        </p>
       )}
       {trash.data === undefined && trash.error === undefined ? (
         <p className="studio-muted">{t("trash.loading")}</p>
