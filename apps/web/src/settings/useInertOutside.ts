@@ -42,6 +42,8 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, active: bool
     const mine: Element[] = [];
     const observers: MutationObserver[] = [];
     const watched = new Map<Element, MutationObserver>();
+    /** The parents along the path from the dialog up to the body. */
+    const pathParents = new Set<Element>();
 
     // A quiet region is watched: if a control appears inside it (a failed
     // reload's Try again), it goes inert from then on and gives up announcing.
@@ -86,6 +88,14 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, active: bool
     // page it is nothing this dialog has to keep out of reach, and holding it
     // would leave it inert wherever it is put next.
     function forget(element: Element) {
+      // Callbacks run after the whole batch, so this is where it ended up. One
+      // that is still beside the path was moved, not taken out, and stays held.
+      // Judging by where it is, not by which record or observer came first,
+      // keeps a move between two levels of the path held: the inner parent's
+      // observer, made first, sees the addition before the outer one sees the
+      // removal.
+      const parent = element.parentElement;
+      if (parent !== null && pathParents.has(parent)) return;
       const index = mine.indexOf(element);
       if (index !== -1) {
         mine.splice(index, 1);
@@ -102,10 +112,12 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, active: bool
     while (node !== document.body && node.parentElement !== null) {
       const parent: Element = node.parentElement;
       const onPath = node;
+      pathParents.add(parent);
       for (const sibling of parent.children) if (sibling !== onPath) isolate(sibling);
       const observer = new MutationObserver((records) => {
-        // In each record, removals come before additions, so a move (a removal
-        // and an addition in one batch) ends with the element held again.
+        // Records are handled in order, and in each one removals before
+        // additions. A move is not a release whatever the order: forget skips
+        // an element that still sits beside the path.
         for (const record of records) {
           for (const removed of record.removedNodes) {
             if (removed instanceof Element) forget(removed);

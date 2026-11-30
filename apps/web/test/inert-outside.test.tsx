@@ -8,7 +8,7 @@
 //
 // A small component calls the hook on a div it renders; the siblings are
 // built by hand beside the container, in the body.
-import { act, useRef } from "react";
+import { act, type ReactNode, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { useInertOutside } from "../src/settings/useInertOutside";
@@ -33,10 +33,15 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function Isolated({ open }: { open: boolean }) {
+function Isolated({ open, children }: { open: boolean; children?: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useInertOutside(ref, open);
-  return <div ref={ref}>Dialog</div>;
+  return (
+    <div ref={ref}>
+      Dialog
+      {children}
+    </div>
+  );
 }
 
 async function show(open: boolean): Promise<void> {
@@ -52,6 +57,30 @@ function siblingWithButton(): HTMLDivElement {
   document.body.append(sibling);
   built.push(sibling);
   return sibling;
+}
+
+/** A MutationObserver that records what it observes and whether it was disconnected. */
+function installCountingObserver(): { targets: Node[]; disconnected: boolean }[] {
+  const Original = globalThis.MutationObserver;
+  const made: Counting[] = [];
+  class Counting extends Original {
+    targets: Node[] = [];
+    disconnected = false;
+    constructor(callback: MutationCallback) {
+      super(callback);
+      made.push(this);
+    }
+    override observe(target: Node, options?: MutationObserverInit): void {
+      this.targets.push(target);
+      super.observe(target, options);
+    }
+    override disconnect(): void {
+      this.disconnected = true;
+      super.disconnect();
+    }
+  }
+  vi.stubGlobal("MutationObserver", Counting);
+  return made;
 }
 
 /** Lets the mutation observers' callbacks run. */
@@ -115,25 +144,7 @@ describe("useInertOutside, when the page around an open dialog changes", () => {
   });
 
   test("a quiet region moved while open is watched once", async () => {
-    const Original = globalThis.MutationObserver;
-    const made: Counting[] = [];
-    class Counting extends Original {
-      targets: Node[] = [];
-      disconnected = false;
-      constructor(callback: MutationCallback) {
-        super(callback);
-        made.push(this);
-      }
-      override observe(target: Node, options?: MutationObserverInit): void {
-        this.targets.push(target);
-        super.observe(target, options);
-      }
-      override disconnect(): void {
-        this.disconnected = true;
-        super.disconnect();
-      }
-    }
-    vi.stubGlobal("MutationObserver", Counting);
+    const made = installCountingObserver();
     const region = document.createElement("div");
     region.setAttribute("role", "status");
     region.textContent = "Saved";
@@ -169,5 +180,76 @@ describe("useInertOutside, when the page around an open dialog changes", () => {
     await flush();
 
     expect(region.hasAttribute("inert")).toBe(true);
+  });
+
+  // The container is the dialog's own parent, so its observer is made before
+  // the body's and sees the addition before the body's sees the removal.
+  test("a sibling moved from the body to beside the dialog stays inert, and is let go on close", async () => {
+    const sibling = siblingWithButton();
+    await show(true);
+    expect(sibling.hasAttribute("inert")).toBe(true);
+
+    act(() => container.append(sibling));
+    await flush();
+    expect(sibling.hasAttribute("inert")).toBe(true);
+
+    await show(false);
+    expect(sibling.hasAttribute("inert")).toBe(false);
+
+    await show(true);
+    expect(sibling.hasAttribute("inert")).toBe(true);
+    await show(false);
+    expect(sibling.hasAttribute("inert")).toBe(false);
+  });
+
+  test("a quiet region moved from the body to beside the dialog is still watched, once", async () => {
+    const made = installCountingObserver();
+    const region = document.createElement("div");
+    region.setAttribute("role", "status");
+    region.textContent = "Could not refresh";
+    document.body.append(region);
+    built.push(region);
+    await show(true);
+
+    act(() => container.append(region));
+    await flush();
+    const watching = made.filter(
+      (observer) => observer.targets.includes(region) && !observer.disconnected,
+    );
+    expect(watching).toHaveLength(1);
+
+    const button = document.createElement("button");
+    button.textContent = "Try again";
+    act(() => region.append(button));
+    await flush();
+    expect(region.hasAttribute("inert")).toBe(true);
+  });
+
+  test("under two nested dialogs, a removed sibling is let go by both, and each takes off only its own hold", async () => {
+    const sibling = siblingWithButton();
+    const render = (outer: boolean, inner: boolean) =>
+      act(async () =>
+        root.render(
+          <Isolated open={outer}>
+            <Isolated open={inner} />
+          </Isolated>,
+        ),
+      );
+    await render(true, true);
+    expect(sibling.hasAttribute("inert")).toBe(true);
+
+    act(() => sibling.remove());
+    await flush();
+    expect(sibling.hasAttribute("inert")).toBe(false);
+
+    act(() => document.body.append(sibling));
+    await flush();
+    expect(sibling.hasAttribute("inert")).toBe(true);
+
+    await render(true, false);
+    expect(sibling.hasAttribute("inert")).toBe(true);
+
+    await render(false, false);
+    expect(sibling.hasAttribute("inert")).toBe(false);
   });
 });
