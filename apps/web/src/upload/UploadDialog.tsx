@@ -69,6 +69,7 @@ import {
 import { Link, useInRouterContext } from "react-router";
 import { ENGLISH_I18N, type I18n, useI18n } from "../i18n/I18n";
 import "../settings/organise.css";
+import { wrapTab } from "../settings/focus";
 import { useInertOutside } from "../settings/useInertOutside";
 import "./upload.css";
 import { droppedFiles } from "./dropped";
@@ -342,8 +343,8 @@ export function UploadDialog({
 
   // Escape, on the document while the dialog is open: a click on the page
   // text or the backdrop can leave focus on the body, outside the dialog,
-  // and Escape must still close it. Tab needs no trap here, the page behind
-  // is inert.
+  // and Escape must still close it. Tab and Shift+Tab wrap inside the panel,
+  // as in every dialog, and the page behind is also inert.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -431,6 +432,7 @@ export function UploadDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
+        onKeyDown={(event) => wrapTab(event, dialog.current)}
       >
         <h2 id={titleId}>{t("upload.title")}</h2>
         <p className="studio-muted">

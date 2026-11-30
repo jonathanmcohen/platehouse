@@ -28,12 +28,9 @@ import {
 } from "react";
 import { useI18n } from "../i18n/I18n";
 import { useErrorText } from "./api";
-import { focusFirst } from "./focus";
+import { firstFocusable, focusFirst, wrapTab } from "./focus";
 import "./organise.css";
 import { useInertOutside } from "./useInertOutside";
-
-const FOCUSABLE =
-  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 export interface DialogProps {
   title: string;
@@ -111,8 +108,7 @@ export function Dialog({ title, onClose, returnFocusTo, initialFocus, children }
   }, []);
 
   useEffect(() => {
-    const first =
-      initialFocus?.current ?? panel.current?.querySelector<HTMLElement>(FOCUSABLE) ?? null;
+    const first = initialFocus?.current ?? firstFocusable(panel.current);
     (first ?? panel.current)?.focus();
     return () => {
       focusFirst([returnTo.current?.current ?? opener.current]);
@@ -125,24 +121,7 @@ export function Dialog({ title, onClose, returnFocusTo, initialFocus, children }
       onClose();
       return;
     }
-    if (event.key !== "Tab") return;
-    const items = [...(panel.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (first === undefined || last === undefined) {
-      event.preventDefault();
-      return;
-    }
-    // The panel itself (focused when it has nothing focusable, or after a
-    // click on its text) counts as the stop before the first control.
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || active === panel.current)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
+    wrapTab(event, panel.current);
   }
 
   // A press on the backdrop would move focus to the page body, out of reach

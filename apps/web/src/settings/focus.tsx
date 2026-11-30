@@ -8,7 +8,51 @@
 // row, else the previous row, else the list's fallback (a status line that
 // says what happened, or the control that adds a row). A .tsx module like
 // api.tsx: useRowFocus is a React hook.
+//
+// Every dialog keeps Tab inside it with wrapTab: Tab on its last control goes
+// to the first, Shift+Tab on the first (or on the panel itself) to the last.
+// A control inside a hidden or inert element cannot take focus, so it is
+// never a stop (the upload dialog's hidden file input, say).
 import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+
+const FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/** The panel's first control, in document order: where a dialog puts focus when it opens. */
+export function firstFocusable(panel: HTMLElement | null): HTMLElement | null {
+  return panel?.querySelector<HTMLElement>(FOCUSABLE) ?? null;
+}
+
+/**
+ * A dialog panel's keydown for Tab: Tab on the last control goes to the
+ * first, and Shift+Tab on the first, or on the panel itself (focused when it
+ * has nothing focusable, or after a click on its text), goes to the last.
+ * Any other key is left alone. A panel with no control keeps focus where it
+ * is.
+ */
+export function wrapTab(
+  event: { key: string; shiftKey: boolean; preventDefault(): void },
+  panel: HTMLElement | null,
+): void {
+  if (event.key !== "Tab") return;
+  const items = [...(panel?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter(
+    (el) => el.closest("[hidden], [inert]") === null,
+  );
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (first === undefined || last === undefined) {
+    event.preventDefault();
+    return;
+  }
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || active === panel)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 
 /**
  * Focuses the first candidate that is still on the page and can take focus,

@@ -25,6 +25,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - When the slicer's sandbox is off because of the kernel, Activity now says which cause it is: a kernel older than Linux 6.12, Landlock turned off in the kernel or blocked by the container runtime, or a 6.12 kernel without the 2025 Landlock fix. Pictures, renders and estimates turned off for this reason now say the kernel does not offer the sandbox they need, and point to Activity ([#498](https://github.com/jonathanmcohen/platehouse/issues/498)).
 - The slicer image moves to OrcaSlicer 2.5.3, which places a plate laid out for a bigger printer on your bed itself and no longer leaves out objects that sat off the bed ([#520](https://github.com/jonathanmcohen/platehouse/issues/520)).
 - A crafted .3mf plate now stops sooner when opened in 3D, so it holds up other 3D views for a few seconds instead of up to half a minute. Real projects, including big multi-plate ones, are not affected ([#504](https://github.com/jonathanmcohen/platehouse/issues/504)).
+- The upload dialog now keeps Tab and Shift+Tab inside it, like the other dialogs ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - More tags no longer announces "expanded" or "collapsed"; its label already says which ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 
 ### Fixed
