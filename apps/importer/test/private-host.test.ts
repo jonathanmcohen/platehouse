@@ -76,6 +76,13 @@ describe("isPrivateHost", () => {
       expect(isPrivateHost(new URL(url).hostname)).toBe(true);
     }
   });
+
+  it("treats bare home.arpa as private, and only it", () => {
+    expect(isPrivateHost("home.arpa")).toBe(true);
+    expect(isPrivateHost("home.arpa.")).toBe(true);
+    expect(isPrivateHost("nas.home.arpa")).toBe(true);
+    expect(isPrivateHost("myhome.arpa")).toBe(false);
+  });
 });
 
 describe("parseAllowedHost", () => {

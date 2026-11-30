@@ -203,6 +203,6 @@ export function isPrivateHost(hostname: string): boolean {
   return (
     !host.includes(".") ||
     host === "localhost" ||
-    INTERNAL_SUFFIXES.some((suffix) => host.endsWith(suffix))
+    INTERNAL_SUFFIXES.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix))
   );
 }

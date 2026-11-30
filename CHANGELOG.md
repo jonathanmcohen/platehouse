@@ -49,6 +49,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - The slicer reads OrcaSlicer's results in a way a leftover process cannot redirect ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - The slicer's start-up check now also proves that a render cannot read another job's folder or the slicer's process information, and the STEP converter may run only the system libraries it needs ([#492](https://github.com/jonathanmcohen/platehouse/issues/492), [#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
 - The importer's `--allow-redirect-host` now allows a host on one port only: `host:port`, or 443 when no port is given. It refuses loopback, link-local and unspecified addresses, wildcards, brackets around a name, and several hosts in one flag. If you allowed an object store on another port, add the port, for example `--allow-redirect-host minio.lan:9000` ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+- The importer treats a redirect to the bare name `home.arpa` as private, like names ending in `.home.arpa` ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
 
 ## [0.1.1] - 2026-11-24
 
