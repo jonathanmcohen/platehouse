@@ -264,19 +264,14 @@ export function UploadDialog({
   /** Whether the dialog is open, for a round that finishes while it is hidden. */
   const isOpen = useRef(open);
   isOpen.current = open;
-  /** The rows sent since the last summary, by key. */
-  const sentKeys = useRef(new Set<string>());
   /** The finished batch's outcome, waiting for the effect that says it. */
   const summaryDue = useRef<UploadItem[] | null>(null);
   const upload = useTusUpload({
     ...(start === undefined ? {} : { start }),
     ...(fetchResult === undefined ? {} : { fetchResult }),
     ...(resultDelayMs === undefined ? {} : { resultDelayMs }),
-    onFinished: (finished) => {
-      if (isOpen.current) {
-        summaryDue.current = finished.filter((i) => sentKeys.current.has(i.key));
-      }
-      sentKeys.current.clear();
+    onFinished: (round) => {
+      if (isOpen.current) summaryDue.current = round;
       // Hidden while it was sending: the user has closed it, so the batch
       // ends here, as close() would have ended it. Only the rows that went
       // in are cleared: a failed row keeps its reason and an unsent row
@@ -389,7 +384,6 @@ export function UploadDialog({
 
   function send() {
     if (ready === 0) return;
-    for (const item of items) if (item.status === "ready") sentKeys.current.add(item.key);
     if (modelId === undefined && combine && batch.current === null) batch.current = newBatchId();
     const target: UploadTarget =
       modelId !== undefined
@@ -494,7 +488,7 @@ export function UploadDialog({
                       className="studio-button"
                       aria-label={t("upload.importAnywayFile", { name: item.file.name })}
                       onClick={(event) => {
-                        if (upload.importAnyway(item.key)) sentKeys.current.add(item.key);
+                        upload.importAnyway(item.key);
                         focusRowStatus(event.currentTarget);
                       }}
                     >
@@ -509,7 +503,7 @@ export function UploadDialog({
                       className="studio-button"
                       aria-label={t("upload.retryFile", { name: item.file.name })}
                       onClick={(event) => {
-                        if (upload.retry(item.key)) sentKeys.current.add(item.key);
+                        upload.retry(item.key);
                         focusRowStatus(event.currentTarget);
                       }}
                     >

@@ -546,8 +546,11 @@ export interface UseTusUploadOptions {
   fetchResult?: FetchResult;
   /** One wait for every result poll; RESULT_BACKOFF_MS when left out. */
   resultDelayMs?: number;
-  /** Runs once when every sent file has finished, done or failed. */
-  onFinished?: (items: UploadItem[]) => void;
+  /**
+   * Runs once when every sent file has finished, done or failed. It gets the
+   * rows sent since the last report, at their final state, in list order.
+   */
+  onFinished?: (round: UploadItem[]) => void;
 }
 
 let keyCounter = 0;
@@ -609,6 +612,8 @@ export function useTusUpload(opts: UseTusUploadOptions = {}) {
   const latest = useRef<UploadItem[]>([]);
   latest.current = items;
   const running = useRef(false);
+  /** The keys of the rows sent since the last report. */
+  const round = useRef(new Set<string>());
 
   const update = useCallback((key: string, patch: Partial<UploadItem>) => {
     setItems((list) => list.map((item) => (item.key === key ? { ...item, ...patch } : item)));
@@ -623,7 +628,9 @@ export function useTusUpload(opts: UseTusUploadOptions = {}) {
       sent.every((i) => i.status === "done" || i.status === "failed" || i.status === "duplicate")
     ) {
       running.current = false;
-      onFinished.current?.(items);
+      const sentRows = items.filter((i) => round.current.has(i.key));
+      round.current = new Set();
+      onFinished.current?.(sentRows);
     }
   }, [items]);
 
@@ -796,7 +803,10 @@ export function useTusUpload(opts: UseTusUploadOptions = {}) {
     const ready = latest.current.filter((i) => i.status === "ready");
     if (ready.length === 0) return;
     running.current = true;
-    for (const item of ready) enqueue(item, target, "skip");
+    for (const item of ready) {
+      round.current.add(item.key);
+      enqueue(item, target, "skip");
+    }
     pump();
   };
 
@@ -805,6 +815,7 @@ export function useTusUpload(opts: UseTusUploadOptions = {}) {
     const item = latest.current.find((i) => i.key === key);
     if (item?.status !== "duplicate" || item.target === undefined) return false;
     running.current = true;
+    round.current.add(key);
     update(key, { duplicates: [] });
     enqueue(item, item.target, "allow");
     pump();
@@ -816,6 +827,7 @@ export function useTusUpload(opts: UseTusUploadOptions = {}) {
     const item = latest.current.find((i) => i.key === key);
     if (item?.status !== "failed" || item.target === undefined) return false;
     running.current = true;
+    round.current.add(key);
     enqueue(item, item.target, item.policy ?? "skip");
     pump();
     return true;
@@ -829,6 +841,7 @@ export function useTusUpload(opts: UseTusUploadOptions = {}) {
     for (const item of latest.current) {
       if (item.status !== "failed" || item.offline !== true || item.target === undefined) continue;
       running.current = true;
+      round.current.add(item.key);
       enqueue(item, item.target, item.policy ?? "skip");
     }
     pump();

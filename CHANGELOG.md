@@ -46,6 +46,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - When an import stops because the Manyfold token cannot be renewed, the report now lists the files already uploaded for the model it stopped on ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
 - A .3mf plate's 3D view now finds model parts whose names use non-ASCII characters, percent-encoding or different letter case, as written by tools other than Bambu Studio ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
 - A page that fails to show now says so, with Reload and a link to the library, instead of leaving a blank window. The sidebar and any uploads in progress keep working, and choosing another page recovers ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- The upload summary is now announced for files that resumed by themselves after the connection came back ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 
 ### Security
 

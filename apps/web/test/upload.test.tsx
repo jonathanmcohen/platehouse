@@ -1204,6 +1204,33 @@ describe("many files, slow imports and failures", () => {
     expect(lines().at(-1)).toBe("1 file added");
   });
 
+  test("a row resumed after the connection comes back gets its own summary", async () => {
+    const { started, start, fetchResult, finish, fail } = stubUploads(added);
+    await render(
+      inRouter(
+        <UploadDialog
+          open
+          files={[new File([new Uint8Array(10)], "A.stl")]}
+          onClose={() => {}}
+          start={start}
+          fetchResult={fetchResult}
+        />,
+      ),
+    );
+    await act(async () => button(/^upload 1 file/i).click());
+    await fail(0, connectionLost());
+    const lines = () => [...dialogRegion().children].map((el) => el.textContent ?? "");
+    expect(lines().at(-1)).toBe("1 file failed");
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await settle();
+    expect(started).toHaveLength(2);
+    await finish(1);
+    expect(lines().at(-1)).toBe("1 file added");
+    expect(lines().filter((l) => l === "1 file failed")).toHaveLength(1);
+  });
+
   test("an Import anyway after the first batch is summarised on its own", async () => {
     const { start, fetchResult, finish } = stubUploads(duplicateUnlessAllowed);
     await render(
