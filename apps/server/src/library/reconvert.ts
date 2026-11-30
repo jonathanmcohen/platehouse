@@ -149,6 +149,14 @@ export type Decision =
 /** What a run did with one model's description, as counted in ReconvertResult. */
 export type Outcome = "changed" | "unchanged" | "kept" | "unreadable";
 
+/** The outcomes the re-conversion counts, which its totals hold. */
+export const RECONVERT_OUTCOMES: readonly Outcome[] = [
+  "changed",
+  "unchanged",
+  "kept",
+  "unreadable",
+];
+
 export interface ReconvertResult {
   /** Descriptions looked at. */
   checked: number;
@@ -189,7 +197,7 @@ export interface ReconvertStore {
    * Records the step finished with every count its runs made, and gives
    * those totals. A step already recorded keeps its record.
    */
-  finishStep(name: string): Promise<ReconvertResult>;
+  finishStep(name: string, outcomes: readonly Outcome[]): Promise<ReconvertResult>;
   /**
    * Models with a non-empty description not written by the current
    * converter, in id order, after the id given (null for the first page).
@@ -477,7 +485,7 @@ export function createDescriptionReconvert(deps: {
           if (page.length < batch) break;
           after = (page.at(-1) as StoredDescription).modelId;
         }
-        const result = await deps.store.finishStep(RECONVERT_STEP);
+        const result = await deps.store.finishStep(RECONVERT_STEP, RECONVERT_OUTCOMES);
         log(
           `platehouse: MakerWorld descriptions converted again with converter ${CONVERTER_VERSION}: ` +
             `${result.checked} checked, ${result.changed} changed, ${result.unchanged} already right, ` +

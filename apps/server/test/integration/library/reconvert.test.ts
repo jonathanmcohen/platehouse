@@ -9,7 +9,6 @@ import { CONVERTER_VERSION } from "@platehouse/makerworld";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { descriptionSha256 } from "../../../src/library/description-hash.js";
-// @ts-expect-error: LICENCE_OUTCOMES is exported by the next commit
 import { LICENCE_OUTCOMES } from "../../../src/library/licence-fill.js";
 import {
   createDescriptionReconvert,
@@ -649,7 +648,6 @@ describe("finishing an upgrade step", () => {
     const repo = descriptionsRepo(env.db);
     await repo.count("upgrade-check", randomUUID(), "filled");
 
-    // @ts-expect-error: finishStep takes the outcome list after the next commit
     const totals = await repo.finishStep("upgrade-check", LICENCE_OUTCOMES);
 
     expect(totals).toEqual({ checked: 1, filled: 1, none: 0, kept: 0, unreadable: 0 });

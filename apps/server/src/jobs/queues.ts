@@ -531,7 +531,7 @@ export async function startQueues(boss: PgBoss, deps: QueueDeps): Promise<void> 
       if (stopping.signal.aborted) return;
       await sendReconvert().catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        console.error(`queues: sending the next re-conversion job: ${message.slice(0, 200)}`);
+        console.error(`queues: sending the next upgrade-step job: ${message.slice(0, 200)}`);
       });
     } else if (result !== null) {
       await unscheduleReconvert().catch(() => undefined);
@@ -545,7 +545,9 @@ export async function startQueues(boss: PgBoss, deps: QueueDeps): Promise<void> 
       if (deps.reconvertPending && (await deps.reconvertPending())) await sendReconvert();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`queues: moving the re-conversion job to upgrade: ${message.slice(0, 200)}`);
+      console.error(
+        `queues: moving the upgrade-step job to the upgrade queue: ${message.slice(0, 200)}`,
+      );
     }
   };
 
@@ -686,7 +688,7 @@ export async function startQueues(boss: PgBoss, deps: QueueDeps): Promise<void> 
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`queues: queueing the description re-conversion: ${message.slice(0, 200)}`);
+      console.error(`queues: queueing the upgrade steps: ${message.slice(0, 200)}`);
     }
   }
 

@@ -431,7 +431,7 @@ describe("the description re-conversion on upgrade", () => {
         ),
       ).resolves.toBeUndefined();
       expect(sent).toEqual([]);
-      expect(logged).toHaveBeenCalledWith(expect.stringContaining("description re-conversion"));
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining("queueing the upgrade steps"));
     } finally {
       logged.mockRestore();
     }
@@ -660,7 +660,9 @@ describe("the description re-conversion on upgrade", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       await expect(work([reconvertJob()])).resolves.toBeUndefined();
-      expect(logged).toHaveBeenCalledWith(expect.stringContaining("next re-conversion job"));
+      expect(logged).toHaveBeenCalledWith(
+        expect.stringContaining("sending the next upgrade-step job"),
+      );
     } finally {
       logged.mockRestore();
     }

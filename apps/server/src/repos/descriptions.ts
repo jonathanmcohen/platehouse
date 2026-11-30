@@ -41,19 +41,15 @@ const OUTCOMES: readonly StepOutcome[] = [
   "none",
 ];
 
-/** The outcomes a step counts: the licence fill's own, or the description re-conversion's. */
-function outcomesOf(name: string): readonly StepOutcome[] {
-  return name.startsWith("licences-from-makerworld-")
-    ? ["filled", "none", "kept", "unreadable"]
-    : ["changed", "unchanged", "kept", "unreadable"];
-}
-
 /**
  * The counts in a progress row's result, only those of the step's outcomes
  * (so a step's totals hold no other step's keys); a count missing or not a
  * whole number of 0 or more is 0.
  */
-function countsOf(name: string, result: unknown): Record<string, number> {
+function countsOf<O extends string>(
+  outcomes: readonly O[],
+  result: unknown,
+): { checked: number } & Record<O, number> {
   const r = (typeof result === "object" && result !== null ? result : {}) as Record<
     string,
     unknown
@@ -62,7 +58,8 @@ function countsOf(name: string, result: unknown): Record<string, number> {
     const v = r[key];
     return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
   };
-  return Object.fromEntries(["checked", ...outcomesOf(name)].map((key) => [key, n(key)] as const));
+  const counts = Object.fromEntries(["checked", ...outcomes].map((key) => [key, n(key)] as const));
+  return counts as { checked: number } & Record<O, number>;
 }
 
 /**
@@ -96,16 +93,22 @@ async function addCount(
 }
 
 /** A finished upgrade step, for the Activity page. */
-export interface UpgradeStep {
+export interface FinishedStep {
   name: string;
   finishedAt: Date;
   result: unknown;
 }
 
-export function descriptionsRepo(db: Kysely<DB>): ReconvertStore &
+export function descriptionsRepo(db: Kysely<DB>): {
+  /** Records a step finished and gives its totals: checked, and each outcome the step counts. */
+  finishStep<O extends StepOutcome>(
+    name: string,
+    outcomes: readonly O[],
+  ): Promise<{ checked: number } & Record<O, number>>;
+} & ReconvertStore &
   LicenceStore & {
     /** Finished upgrade steps whose name starts with prefix, newest first, at most limit. */
-    finishedSteps(prefix: string, limit: number): Promise<UpgradeStep[]>;
+    finishedSteps(prefix: string, limit: number): Promise<FinishedStep[]>;
   } {
   return {
     async stepFinished(name) {
@@ -222,17 +225,17 @@ export function descriptionsRepo(db: Kysely<DB>): ReconvertStore &
       await addCount(db, name, modelId, outcome);
     },
 
-    // The totals hold the counts of the step's own outcomes (countsOf), so
-    // each of the two interfaces gets the shape it names.
-    finishStep: (async (name: string) =>
-      inTransaction(db, async (trx) => {
+    // The totals hold the counts of the outcomes the caller names (countsOf),
+    // so each step gets exactly the shape its own result type has.
+    async finishStep<O extends StepOutcome>(name: string, outcomes: readonly O[]) {
+      return inTransaction(db, async (trx) => {
         const progress = await trx
           .selectFrom("upgradeSteps")
           .select("result")
           .where("name", "=", progressName(name))
           .forUpdate()
           .executeTakeFirst();
-        const totals = countsOf(name, progress?.result);
+        const totals = countsOf(outcomes, progress?.result);
         // A step already recorded keeps its record.
         await trx
           .insertInto("upgradeSteps")
@@ -241,7 +244,8 @@ export function descriptionsRepo(db: Kysely<DB>): ReconvertStore &
           .execute();
         await trx.deleteFrom("upgradeSteps").where("name", "=", progressName(name)).execute();
         return totals;
-      })) as unknown as ReconvertStore["finishStep"] & LicenceStore["finishStep"],
+      });
+    },
 
     async finishedSteps(prefix, limit) {
       const rows = await db
