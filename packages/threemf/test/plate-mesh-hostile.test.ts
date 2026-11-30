@@ -477,29 +477,58 @@ describe("part-name index", () => {
     const spellings = Array.from({ length: 200 }, (_, i) => spelling(i + 1));
     expect(new Set(spellings).size).toBe(200);
     expect(spellings).not.toContain(PART);
-    const bytes = buildZip([
-      {
-        name: "3D/3dmodel.model",
-        data: modelXml(
-          [
-            componentObject(
-              10,
-              spellings.map((s) => ({ objectId: 1, path: `/${s}` })),
-            ),
-          ],
-          [buildItem(10)],
-        ),
-      },
-      { name: "Metadata/model_settings.config", data: settings },
-      { name: PART, data: modelXml([meshObject(1, boxMesh(10))], null) },
-    ]);
-    const run = await metered(bytes);
-    expect(run.outcome).not.toBeInstanceOf(PlateMeshError);
-    expect((run.outcome as PlateMesh).instances).toHaveLength(200);
-    expect((run.outcome as PlateMesh).pieces).toHaveLength(1);
-    expect(run.reads.filter((n) => n === PART).length).toBeLessThanOrEqual(2);
     const spelt = spellings.reduce((sum, s) => sum + s.length, 0);
-    expect(run.report?.work).toBeGreaterThanOrEqual(spelt);
+    const object = componentObject(
+      10,
+      spellings.map((s) => ({ objectId: 1, path: `/${s}` })),
+    );
+    const partXml = modelXml([meshObject(1, boxMesh(10))], null);
+    const ROOT_NAME = "3D/3dmodel.model";
+    const SETTINGS_NAME = "Metadata/model_settings.config";
+    /** Every entry name, each charged once when the index is built. */
+    const keys = ROOT_NAME.length + SETTINGS_NAME.length + PART.length;
+    /** Object 10 placed `copies` times, so the walk resolves each spelling that many times. */
+    const read = async (copies: number) => {
+      const rootXml = modelXml(
+        [object],
+        Array.from({ length: copies }, (_, i) => buildItem(10, moved(50 * i, 0))),
+      );
+      const run = await metered(
+        buildZip([
+          { name: ROOT_NAME, data: rootXml },
+          { name: SETTINGS_NAME, data: settings },
+          { name: PART, data: partXml },
+        ]),
+      );
+      return { run, rootXml };
+    };
+
+    const once = await read(1);
+    const twice = await read(2);
+    for (const [copies, { run }] of [
+      [1, once],
+      [2, twice],
+    ] as const) {
+      expect(run.outcome, `${copies}`).not.toBeInstanceOf(PlateMeshError);
+      expect((run.outcome as PlateMesh).instances).toHaveLength(200 * copies);
+      expect((run.outcome as PlateMesh).pieces).toHaveLength(1);
+      expect(run.reads.filter((n) => n === PART).length).toBeLessThanOrEqual(2);
+    }
+    // Every part and config character is scanned or parsed, ASCII and so one
+    // unit each; the index charges each key; and each spelling is charged on
+    // top of the scanner's charge for the root text it sits in.
+    const charged = (rootXml: string): number =>
+      rootXml.length + partXml.length + settings.length + keys + spelt;
+    expect(once.run.report?.work).toBeGreaterThanOrEqual(charged(once.rootXml));
+    expect(twice.run.report?.work).toBeGreaterThanOrEqual(charged(twice.rootXml));
+    // Resolving every spelling a second time charges nothing more: past the
+    // longer root text, the second copy costs well under the spellings once
+    // (charging them again would add all of spelt).
+    const more =
+      (twice.run.report?.work as number) -
+      (once.run.report?.work as number) -
+      (twice.rootXml.length - once.rootXml.length);
+    expect(more).toBeLessThan(spelt / 2);
   });
 
   /** A root with a plain box and a component naming a part that is not there. */

@@ -315,13 +315,18 @@ describe("part names", () => {
     name,
     data: modelXml([meshObject(1, boxMesh(size))], null),
   });
-  /** A p:path can be on a component or on the build item itself. */
-  const VIAS = ["component", "item"] as const;
+  /**
+   * A p:path can be on a component or on the build item itself, and a build
+   * item is found for the plate either as every item (settings with no plate
+   * blocks) or by a plate block's model instance.
+   */
+  const VIAS = ["component", "item", "plate item"] as const;
 
   /**
    * A file whose build item names object 1 of the part at `path`, through a
-   * component of root object 10 or through the item itself. With `plain`, a
-   * 5 mm box in the root is placed too.
+   * component of root object 10 or through the item itself, which with
+   * "plate item" a plate block places. With `plain`, a 5 mm box in the root
+   * is placed too.
    */
   function naming(
     path: string,
@@ -341,9 +346,16 @@ describe("part names", () => {
       resources.push(meshObject(20, boxMesh(5)));
       build.push(buildItem(20, moved(200, 0)));
     }
+    const instances: Array<[number, number]> = plain
+      ? [
+          [1, 0],
+          [20, 0],
+        ]
+      : [[1, 0]];
+    const plates = via === "plate item" ? [{ index: 1, instances }] : [];
     return file([
       { name: ROOT, data: modelXml(resources, build) },
-      { name: SETTINGS, data: settingsXml([], []) },
+      { name: SETTINGS, data: settingsXml([], plates) },
       { name: PROJECT, data: projectJson(["#C12E1F"]) },
       ...parts,
     ]);
@@ -449,6 +461,36 @@ describe("part names", () => {
       );
       expect(await sizesOf(path), via).toEqual([5]);
     }
+  });
+
+  it("the root and the config entries are found in another letter case", async () => {
+    const root = modelXml(
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(20))],
+      [buildItem(1), buildItem(2, moved(100, 0))],
+    );
+    const settings = settingsXml(
+      [
+        { id: 1, extruder: 1 },
+        { id: 2, extruder: 2 },
+      ],
+      [
+        { index: 1, instances: [[1, 0]] },
+        { index: 2, instances: [[2, 0]] },
+      ],
+    );
+    const project = projectJson(["#C12E1F", "#2850E0"]);
+    const path = file([
+      { name: "3D/3DModel.MODEL", data: root },
+      { name: "metadata/Model_Settings.config", data: settings },
+      { name: "METADATA/project_settings.CONFIG", data: project },
+    ]);
+    let report: PlateMeshBudgetReport | undefined;
+    const mesh = await readPlateMesh(path, 2, { onBudget: (r) => (report = r) });
+    // Plate 2's object only, in filament 2's colour.
+    expect(mesh.pieces.map((p) => [Math.max(...p.positions), p.colour])).toEqual([[20, "#2850E0"]]);
+    // Each entry inflated once: the root found under its other spelling is
+    // the part the walk takes, not read again.
+    expect(report?.inflatedBytes).toBe(root.length + settings.length + project.length);
   });
 
   it("a Bambu-layout file costs what it did", async () => {
