@@ -781,11 +781,37 @@ describe("readPlateMesh limits", () => {
     }
   });
 
+  it("a big real-shaped project reads with room to spare", async () => {
+    // One part holds five boxes and an assembly of them; the root has 2,000
+    // build items placing the assembly, so 10,000 meshes are placed, at the
+    // instances limit. The walk's budget is 20,000,000 steps and this takes
+    // under 1% of it.
+    const OBJ = "/3D/Objects/object_1.model";
+    const boxes = [1, 2, 3, 4, 5].map((id) => meshObject(id, boxMesh(id + 4)));
+    const assembly = componentObject(
+      6,
+      [1, 2, 3, 4, 5].map((objectId) => ({ objectId, transform: moved(objectId * 10, 0) })),
+    );
+    const items = Array.from({ length: 2_000 }, (_, i) => buildItem(7, moved(i * 100, 0)));
+    const path = split({
+      root: [componentObject(7, [{ objectId: 6, path: OBJ }])],
+      build: items,
+      parts: { "3D/Objects/object_1.model": modelXml([...boxes, assembly], null) },
+      objects: [{ id: 7, extruder: 1 }],
+      plates: [{ index: 1, instances: items.map((_, i): [number, number] => [7, i]) }],
+    });
+    expect(PLATE_MESH_LIMITS.instances).toBe(10_000);
+    let report: PlateMeshBudgetReport | undefined;
+    const mesh = await readPlateMesh(path, 1, { onBudget: (r) => (report = r) });
+    expect(mesh.instances).toHaveLength(10_000);
+    expect(report?.walkSteps).toBeLessThan(200_000);
+  });
+
   it("the largest mesh the triangle limit accepts fits the character budget, read twice", async () => {
     // Character work and component-walk steps are budgeted apart, so an
     // ordinary large mesh is never refused for the characters it takes.
     expect(PLATE_MESH_LIMITS.work).toBe(2_000_000_000);
-    expect(PLATE_MESH_LIMITS.walkSteps).toBe(200_000_000);
+    expect(PLATE_MESH_LIMITS.walkSteps).toBe(20_000_000);
     // A grid of about 200,000 triangles with decimal coordinates, as a
     // slicer writes them; its work per triangle, scaled to the largest
     // mesh and doubled (a part may be read twice), must fit.

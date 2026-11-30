@@ -420,9 +420,10 @@ describe("the component walk budget", () => {
   it("a walk of copies that all overflow ends on the walk budget", async () => {
     // Walk steps have their own limit, apart from the characters scanned, and
     // every step is charged, so a small limit runs the same code path as the
-    // default. The default's timing at real scale is a benchmark question, not
-    // a pass or fail one: the assertions on it are on its value.
-    expect(PLATE_MESH_LIMITS.walkSteps).toBe(200_000_000);
+    // default, which is 20,000,000. The default's timing at real scale is a
+    // benchmark question, not a pass or fail one: the assertions on it are on
+    // its value.
+    expect(PLATE_MESH_LIMITS.walkSteps).toBe(20_000_000);
     expect(PLATE_MESH_LIMITS.work).toBe(2_000_000_000);
     const scale = "1e20 0 0 0 1e20 0 0 0 1e20 0 0 0";
     const components = Array.from({ length: 900 }, () => ({ objectId: 1, transform: scale }));
@@ -448,6 +449,34 @@ describe("the component walk budget", () => {
     expect(run.report?.walkSteps).toBe(walkSteps);
     expect(run.report?.limits.walkSteps).toBe(walkSteps);
   });
+
+  it("with the default limit, a walk of copies that all overflow ends on the walk budget", async () => {
+    // Needs more than 20,000,000 steps, so the default limit is what stops it.
+    // Its time is logged, never asserted: a runner's speed is not a pass or fail.
+    const scale = "1e20 0 0 0 1e20 0 0 0 1e20 0 0 0";
+    const components = Array.from({ length: 2_500 }, () => ({ objectId: 1, transform: scale }));
+    const items = Array.from({ length: 9_000 }, () => buildItem(2, scale));
+    const bytes = buildZip([
+      {
+        name: "3D/3dmodel.model",
+        data: modelXml([meshObject(1, boxMesh(10)), componentObject(2, components)], items),
+      },
+      {
+        name: "Metadata/model_settings.config",
+        data: settingsXml(
+          [{ id: 1 }, { id: 2 }],
+          [{ index: 1, instances: items.map((_, i): [number, number] => [2, i]) }],
+        ),
+      },
+    ]);
+    const started = performance.now();
+    const run = await metered(bytes, {});
+    console.info(`default walk limit: ${Math.round(performance.now() - started)} ms`);
+    expect(run.outcome).toBeInstanceOf(PlateMeshError);
+    expect((run.outcome as PlateMeshError).problem).toBe("too_large");
+    expect((run.outcome as PlateMeshError).message).toContain("component walk");
+    expect(run.report?.walkSteps).toBe(20_000_000);
+  }, 30_000);
 });
 
 describe("part-name index", () => {

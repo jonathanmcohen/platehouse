@@ -39,9 +39,11 @@
 // - walk: every step of the component walk, of building the plate's
 //   requests and of assembling the result is charged to Budget.walk,
 //   against limits.walkSteps, apart from the characters. A walk step costs
-//   about 27 ns on an Apple M4, so the full budget is about 5 s there, and
-//   65 to 140 ns on CI runners: on slower CPUs (CI runners, NAS boxes) the
-//   full budget is 13 to 30 s. A mesh of 5,000,000 triangles still has the
+//   about 27 ns on an Apple M4 and 65 to 140 ns on CI runners, so the full
+//   budget is about 0.5 s on an M4 and 1.3 to 2.8 s on CI, and a crafted
+//   plate holds the plate-mesh queue that long. Real projects need at most
+//   a few thousand steps a plate, and a file built honestly within the
+//   other limits about 540,000. A mesh of 5,000,000 triangles still has the
 //   characters it needs;
 // - placing: each mesh placed on the plate charges its triangles (counted
 //   while its part was first read, before the mesh itself is read) against
@@ -133,7 +135,7 @@ export const PLATE_MESH_LIMITS: Readonly<PlateMeshLimits> = Object.freeze({
   meshBytes: 256 * MiB,
   inflateBytes: 1024 * MiB,
   work: 2_000_000_000,
-  walkSteps: 200_000_000,
+  walkSteps: 20_000_000,
   instances: 10_000,
   components: 100_000,
   depth: 16,
