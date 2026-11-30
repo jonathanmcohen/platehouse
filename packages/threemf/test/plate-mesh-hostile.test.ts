@@ -39,7 +39,12 @@ import {
   readPlateMesh,
   validatePlateMesh,
 } from "../src/index.js";
-import { buildZip, writeTmp } from "./support/fixture-builder.js";
+import {
+  MAX_ZIP_DIRECTORY_BYTES,
+  MAX_ZIP_ENTRIES,
+  ZIP_ENTRY_OVERHEAD_BYTES,
+} from "../src/limits.js";
+import { buildZip, writeTmp, type ZipEntry } from "./support/fixture-builder.js";
 import {
   duplicateSkipped,
   FAMILIES,
@@ -442,5 +447,127 @@ describe("the component walk budget", () => {
     expect((run.outcome as PlateMeshError).message).toContain("component walk");
     expect(run.report?.walkSteps).toBe(walkSteps);
     expect(run.report?.limits.walkSteps).toBe(walkSteps);
+  });
+});
+
+describe("part-name index", () => {
+  const PART = "3D/Objects/part.model";
+  const settings = settingsXml([], []);
+
+  /** The ways to write PART for the i-th spelling: each letter as is, case swapped, or %XX. */
+  function spelling(i: number): string {
+    let n = i;
+    let out = "";
+    for (const ch of PART) {
+      if (!/[A-Za-z]/.test(ch)) {
+        out += ch;
+        continue;
+      }
+      const swapped = ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase();
+      const hex = (c: string): string => c.charCodeAt(0).toString(16);
+      const variant = n % 4;
+      n = Math.floor(n / 4);
+      out += [ch, swapped, `%${hex(ch).toUpperCase()}`, `%${hex(swapped)}`][variant];
+    }
+    return out;
+  }
+
+  it("many spellings of one part read it at most twice and are charged once each", async () => {
+    // From 1, so none is the entry's own name, which the raw lookup would find.
+    const spellings = Array.from({ length: 200 }, (_, i) => spelling(i + 1));
+    expect(new Set(spellings).size).toBe(200);
+    expect(spellings).not.toContain(PART);
+    const bytes = buildZip([
+      {
+        name: "3D/3dmodel.model",
+        data: modelXml(
+          [
+            componentObject(
+              10,
+              spellings.map((s) => ({ objectId: 1, path: `/${s}` })),
+            ),
+          ],
+          [buildItem(10)],
+        ),
+      },
+      { name: "Metadata/model_settings.config", data: settings },
+      { name: PART, data: modelXml([meshObject(1, boxMesh(10))], null) },
+    ]);
+    const run = await metered(bytes);
+    expect(run.outcome).not.toBeInstanceOf(PlateMeshError);
+    expect((run.outcome as PlateMesh).instances).toHaveLength(200);
+    expect((run.outcome as PlateMesh).pieces).toHaveLength(1);
+    expect(run.reads.filter((n) => n === PART).length).toBeLessThanOrEqual(2);
+    const spelt = spellings.reduce((sum, s) => sum + s.length, 0);
+    expect(run.report?.work).toBeGreaterThanOrEqual(spelt);
+  });
+
+  /** A root with a plain box and a component naming a part that is not there. */
+  const namingMissing = modelXml(
+    [
+      meshObject(1, boxMesh(10)),
+      componentObject(2, [{ objectId: 1, path: "/3D/Objects/missing.model" }]),
+    ],
+    [buildItem(1), buildItem(2, moved(100, 0))],
+  );
+  const project = (padding: ZipEntry[]): Buffer =>
+    buildZip([
+      { name: "3D/3dmodel.model", data: namingMissing },
+      { name: "Metadata/model_settings.config", data: settings },
+      { name: "Metadata/project_settings.config", data: "{}" },
+      ...padding,
+    ]);
+  /** What listing the directory charges for an entry with a name of `length` bytes. */
+  const charged = (length: number): number => 46 + ZIP_ENTRY_OVERHEAD_BYTES + 2 * length;
+
+  it("an index over the most entries the directory takes ends within the work limit", async () => {
+    const head = ["3D/3dmodel.model", "Metadata/model_settings.config"];
+    head.push("Metadata/project_settings.config");
+    const count = MAX_ZIP_ENTRIES - head.length;
+    const headBytes = head.reduce((sum, name) => sum + charged(name.length), 0);
+    // The longest padding name the directory cap takes, less two bytes of margin.
+    const longest = Math.floor(((MAX_ZIP_DIRECTORY_BYTES - headBytes) / count - charged(0)) / 2);
+    const length = longest - 2;
+    expect(headBytes + count * charged(longest)).toBeLessThanOrEqual(MAX_ZIP_DIRECTORY_BYTES);
+    expect(headBytes + count * charged(longest + 1)).toBeGreaterThan(MAX_ZIP_DIRECTORY_BYTES);
+    const padding = Array.from(
+      { length: count },
+      (_, i): ZipEntry => ({
+        name: `p/${String(i).padStart(length - 2, "0")}`,
+        data: Buffer.alloc(0),
+        method: 0,
+      }),
+    );
+    expect(padding.every((e) => e.name.length === length)).toBe(true);
+    const run = await metered(project(padding));
+    if (run.outcome instanceof PlateMeshError) {
+      expect(run.outcome.problem, run.outcome.message).not.toBe("damaged");
+    }
+    // The plain box, with the missing part left out.
+    expect((run.outcome as PlateMesh).instances).toHaveLength(1);
+  });
+
+  it("an index over long names is charged per character", async () => {
+    const length = 3_700;
+    const padding = Array.from(
+      { length: 1_000 },
+      (_, i): ZipEntry => ({
+        name: `p/${String(i).padStart(4, "0")}/`.padEnd(length, "a"),
+        data: Buffer.alloc(0),
+        method: 0,
+      }),
+    );
+    const names = padding.reduce((sum, e) => sum + e.name.length, 0);
+    expect(names).toBe(3_700_000);
+    const bytes = project(padding);
+
+    const whole = await metered(bytes);
+    expect((whole.outcome as PlateMesh).instances).toHaveLength(1);
+    expect(whole.report?.work).toBeGreaterThanOrEqual(names);
+
+    const half = await metered(bytes, { ...LIMITS, work: names / 2 });
+    expect(half.outcome).toBeInstanceOf(PlateMeshError);
+    expect((half.outcome as PlateMeshError).problem).toBe("too_large");
+    expect((half.outcome as PlateMeshError).message).toContain("parsing work");
   });
 });

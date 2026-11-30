@@ -43,6 +43,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - The wait shown after adding a printer counts the work already queued ahead of it ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 - The MakerWorld description upgrade stops with time to spare when a lock renewal fails and the next one hangs, instead of only once the lock has run out ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 - When an import stops because the Manyfold token cannot be renewed, the report now lists the files already uploaded for the model it stopped on ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+- A .3mf plate's 3D view now finds model parts whose names use non-ASCII characters, percent-encoding or different letter case, as written by tools other than Bambu Studio ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
 
 ### Security
 

@@ -22,6 +22,11 @@ export interface ZipEntry {
   centralExtra?: Buffer;
   /** Write 0xFFFFFFFF as the uncompressed size, so a reader must look for a zip64 field. */
   zip64Size?: boolean;
+  /**
+   * The name's bytes as written, in place of name as UTF-8, with the UTF-8
+   * flag (0x0800) cleared: the only way to write a name that is not UTF-8.
+   */
+  rawName?: Buffer;
 }
 
 export interface ZipOptions {
@@ -44,7 +49,8 @@ export function buildZip(entries: ZipEntry[], opts: ZipOptions = {}): Buffer {
   const centrals: Buffer[] = [];
   let offset = 0;
   for (const entry of entries) {
-    const name = Buffer.from(entry.name, "utf8");
+    const name = entry.rawName ?? Buffer.from(entry.name, "utf8");
+    const flags = entry.rawName === undefined ? 0x0800 : 0;
     const raw = typeof entry.data === "string" ? Buffer.from(entry.data, "utf8") : entry.data;
     const method = entry.method ?? 8;
     const body = method === 8 ? deflateRawSync(raw) : raw;
@@ -54,7 +60,7 @@ export function buildZip(entries: ZipEntry[], opts: ZipOptions = {}): Buffer {
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(flags, 6);
     local.writeUInt16LE(method, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(body.length, 18);
@@ -67,7 +73,7 @@ export function buildZip(entries: ZipEntry[], opts: ZipOptions = {}): Buffer {
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(45, 4);
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(flags, 8);
     central.writeUInt16LE(method, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(body.length, 20);

@@ -53,8 +53,9 @@
 // once more only if the walk later finds other meshes in it are needed.
 //
 // Other rules, carried from parse.ts where they apply:
-// - entries are found by their raw name bytes, and only the parts the plate
-//   needs are inflated: 3D/3dmodel.model and the parts its components name;
+// - entries are found by their raw name bytes, or failing that by part-name
+//   equivalence (PartNames), and only the parts the plate needs are
+//   inflated: 3D/3dmodel.model and the parts its components name;
 // - a model part is read as a stream of tags (xml-scan.ts), never whole;
 // - a filesystem error is ReadUnavailable and never a problem with the file;
 // - anything else wrong with the file is a PlateMeshError with its problem:
@@ -73,7 +74,15 @@
 import { open } from "node:fs/promises";
 import { XMLParser } from "fast-xml-parser";
 import type yauzl from "yauzl";
-import { HandleReader, listEntries, openArchive, ownRead, pump, unavailableOr } from "./archive.js";
+import {
+  canonicalPartName,
+  HandleReader,
+  listEntries,
+  openArchive,
+  ownRead,
+  pump,
+  unavailableOr,
+} from "./archive.js";
 import { Damaged } from "./errors.js";
 import { LIMITS } from "./limits.js";
 import { attrs, TagScanner } from "./xml-scan.js";
@@ -904,6 +913,68 @@ function entryName(path: string | undefined): string | null {
 }
 
 /**
+ * The entry a part name means, for one read. A name is looked up raw first,
+ * as the archive holds it, so a Bambu Studio file, whose every name matches
+ * exactly, never builds the index. A name not found raw is compared the way
+ * the Open Packaging Conventions compare part names, which 3MF Core §2.2.3
+ * takes for its parts (OPC, 2008 edition: §9.1.1.1 and rule M1.12 for part
+ * names and their equivalence, §10.1.3 for zip item names): percent-decoded
+ * as UTF-8, with ASCII letters compared without case, and no Unicode
+ * normalisation. canonicalPartName gives that form, and an index maps it to
+ * each entry's key, built on the first name not found raw.
+ *
+ * Not followed: OPC refuses a package with two equivalent part names; here
+ * the first such entry in the directory wins, and the later one is never
+ * read. The rest of the part-name grammar (an empty segment, a segment
+ * ending in a dot, an escaped unreserved character) is not checked: such a
+ * name is looked for like any other. A name with no canonical form (not
+ * UTF-8, a broken escape, an escaped /, \ or NUL) is found only raw.
+ *
+ * The work is charged before it is done: each distinct name not found raw,
+ * once, by its length, and the index each entry's key by its length, so it
+ * is bounded by the directory listing's caps. Every lookup stays in memory.
+ */
+class PartNames {
+  private readonly entries: ReadonlyMap<string, yauzl.Entry>;
+  private readonly budget: Budget;
+  /** The key each name not found raw resolved to, itself when nothing matched. */
+  private readonly resolved = new Map<string, string>();
+  /** Each canonical name's first entry key, in directory order. */
+  private index: Map<string, string> | null = null;
+
+  constructor(entries: Map<string, yauzl.Entry>, budget: Budget) {
+    this.entries = entries;
+    this.budget = budget;
+  }
+
+  /** The key of the entry `name` means, or `name` itself when none matches. */
+  resolve(name: string): string {
+    if (this.entries.has(name)) return name;
+    const known = this.resolved.get(name);
+    if (known !== undefined) return known;
+    this.budget.step(name.length);
+    // A lone surrogate (from a character reference) has no UTF-8 form.
+    const canonical = name.isWellFormed() ? canonicalPartName(Buffer.from(name, "utf8")) : null;
+    const key = canonical === null ? name : (this.indexed().get(canonical) ?? name);
+    this.resolved.set(name, key);
+    return key;
+  }
+
+  private indexed(): Map<string, string> {
+    if (this.index !== null) return this.index;
+    const index = new Map<string, string>();
+    for (const key of this.entries.keys()) {
+      this.budget.step(key.length);
+      // The keys are the raw name bytes read as latin1, one character a byte.
+      const canonical = canonicalPartName(Buffer.from(key, "latin1"));
+      if (canonical !== null && !index.has(canonical)) index.set(canonical, key);
+    }
+    this.index = index;
+    return index;
+  }
+}
+
+/**
  * Reads one model part as a stream of tags. On its first read (part has no
  * data yet) it records every object's components and the triangles of each
  * mesh, and the build items; on any read it reads the meshes of the ids in
@@ -1097,9 +1168,12 @@ async function readFromArchive(
   const zip = await openArchive(reader, size);
   try {
     const entries = await ownRead(() => listEntries(zip));
-    const settings = readSettings(await configText(zip, entries.get(MODEL_SETTINGS), budget));
+    const names = new PartNames(entries, budget);
+    const settings = readSettings(
+      await configText(zip, entries.get(names.resolve(MODEL_SETTINGS)), budget),
+    );
     const { colours, printableArea } = readProjectSettings(
-      await configText(zip, entries.get(PROJECT_SETTINGS), budget),
+      await configText(zip, entries.get(names.resolve(PROJECT_SETTINGS)), budget),
     );
     const parts = new Map<string, PartData>();
 
@@ -1118,8 +1192,9 @@ async function readFromArchive(
       throw new PlateMeshError("no_plate", `the file lists no plate ${plate}`);
     }
     const tops = new Set((instances ?? []).map((i) => i.objectId));
-    const root = await readPart(zip, entries.get(ROOT), undefined, tops, budget);
-    parts.set(ROOT, root);
+    const rootKey = names.resolve(ROOT);
+    const root = await readPart(zip, entries.get(rootKey), undefined, tops, budget);
+    parts.set(rootKey, root);
     if (strict && root.items.length < root.itemTags) {
       // Another reader may take an objectid such as "5abc" as 5, place that
       // item, and count it among object 5's instances.
@@ -1165,7 +1240,7 @@ async function readFromArchive(
           continue;
         }
         request({
-          path: i.path ?? ROOT,
+          path: i.path === null ? rootKey : names.resolve(i.path),
           objectId: i.objectId,
           transform: i.transform,
           top: i.objectId,
@@ -1204,7 +1279,7 @@ async function readFromArchive(
           continue;
         }
         request({
-          path: item.path ?? ROOT,
+          path: item.path === null ? rootKey : names.resolve(item.path),
           objectId,
           transform: item.transform,
           top: objectId,
@@ -1285,7 +1360,7 @@ async function readFromArchive(
               throw new PlateMeshError("too_large", "placed meshes over the limit");
             }
             next.push({
-              path: c.path ?? r.path,
+              path: c.path === null ? r.path : names.resolve(c.path),
               objectId: c.objectId,
               transform,
               top: r.top,
