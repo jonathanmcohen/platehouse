@@ -4,10 +4,13 @@
 // .3mf in the bucket, leaves every description it cannot prove untouched as
 // it is, and records itself so a second run does nothing. The decisions
 // themselves are unit-tested in test/library/reconvert.test.ts.
+import { randomUUID } from "node:crypto";
 import { CONVERTER_VERSION } from "@platehouse/makerworld";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { descriptionSha256 } from "../../../src/library/description-hash.js";
+// @ts-expect-error: LICENCE_OUTCOMES is exported by the next commit
+import { LICENCE_OUTCOMES } from "../../../src/library/licence-fill.js";
 import {
   createDescriptionReconvert,
   type DescriptionReconvert,
@@ -638,5 +641,17 @@ describe("a description found unproven", () => {
         select encode(sha256(convert_to(${text}, 'UTF8')), 'hex') as h`.execute(env.db);
       expect(rows[0]?.h).toBe(descriptionSha256(text));
     }
+  });
+});
+
+describe("finishing an upgrade step", () => {
+  test("totals exactly the outcomes it is given, whatever the step's name", async () => {
+    const repo = descriptionsRepo(env.db);
+    await repo.count("upgrade-check", randomUUID(), "filled");
+
+    // @ts-expect-error: finishStep takes the outcome list after the next commit
+    const totals = await repo.finishStep("upgrade-check", LICENCE_OUTCOMES);
+
+    expect(totals).toEqual({ checked: 1, filled: 1, none: 0, kept: 0, unreadable: 0 });
   });
 });
