@@ -299,6 +299,7 @@
   "library.pager.page": "Page {page}",
   "library.pager.previous": "Pr\u00e9c\u00e9dente",
   "library.pastEnd": "La page {page} n'existe pas. C'est la derni\u00e8re page, la page {last}.",
+  "library.refreshFailed": "La biblioth\u00e8que n'a pas pu \u00eatre actualis\u00e9e pour le moment. Ce qui est affich\u00e9 n'est peut-\u00eatre plus \u00e0 jour.",
   "library.rest.failed": "Impossible de charger le reste de la biblioth\u00e8que.",
   "library.rest.loading": "Chargement du reste de la biblioth\u00e8que",
   "library.results": "R\u00e9sultats pour \u00ab {q} \u00bb",

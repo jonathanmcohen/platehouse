@@ -299,6 +299,7 @@
   "library.pager.page": "P\u00e1gina {page}",
   "library.pager.previous": "Anterior",
   "library.pastEnd": "No existe la p\u00e1gina {page}. Esta es la \u00faltima p\u00e1gina, la {last}.",
+  "library.refreshFailed": "No se pudo actualizar la biblioteca en este momento. Lo que se muestra puede estar desactualizado.",
   "library.rest.failed": "No se pudo cargar el resto de la biblioteca.",
   "library.rest.loading": "Cargando el resto de la biblioteca",
   "library.results": "Resultados para \u00ab{q}\u00bb",

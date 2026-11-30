@@ -47,6 +47,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - A .3mf plate's 3D view now finds model parts whose names use non-ASCII characters, percent-encoding or different letter case, as written by tools other than Bambu Studio ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
 - A page that fails to show now says so, with Reload and a link to the library, instead of leaving a blank window. The sidebar and any uploads in progress keep working, and choosing another page recovers ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
 - The upload summary is now announced for files that resumed by themselves after the connection came back ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- If the library cannot be refreshed after an upload or a bulk action, the cards stay on screen with a message and Try again, so keyboard focus is not lost ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - Empty trash's confirmation says "on every page" only when the trash has more than one page ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 
 ### Security

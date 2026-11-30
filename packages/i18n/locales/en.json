@@ -292,6 +292,7 @@
   "library.pager.page": "Page {page}",
   "library.pager.previous": "Previous",
   "library.pastEnd": "There is no page {page}. This is the last page, page {last}.",
+  "library.refreshFailed": "The library could not be refreshed right now. What is shown may be out of date.",
   "library.rest.failed": "The rest of the library could not be loaded.",
   "library.rest.loading": "Loading the rest of the library",
   "library.results": "Results for \"{q}\"",
