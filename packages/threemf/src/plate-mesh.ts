@@ -917,20 +917,21 @@ function entryName(path: string | undefined): string | null {
 /**
  * The entry a part name means, for one read. A name is looked up raw first,
  * as the archive holds it, so a Bambu Studio file, whose every name matches
- * exactly, never builds the index. A name not found raw is compared the way
- * the Open Packaging Conventions compare part names, which 3MF Core §2.2.3
- * takes for its parts (OPC, 2008 edition: §9.1.1.1 and rule M1.12 for part
- * names and their equivalence, §10.1.3 for zip item names): percent-decoded
- * as UTF-8, with ASCII letters compared without case, and no Unicode
- * normalisation. canonicalPartName gives that form, and an index maps it to
- * each entry's key, built on the first name not found raw.
+ * exactly, never builds the index. A name not found raw is compared by the
+ * OPC part-name equivalence rule (ECMA-376 Part 2), which 3MF Core's part
+ * naming takes for its parts: percent-decoded as UTF-8, with ASCII letters
+ * compared without case, and no Unicode normalisation. canonicalPartName
+ * gives that form, and an index maps it to each entry's key, built on the
+ * first name not found raw.
  *
  * Not followed: OPC refuses a package with two equivalent part names; here
- * the first such entry in the directory wins, and the later one is never
- * read. The rest of the part-name grammar (an empty segment, a segment
- * ending in a dot, an escaped unreserved character) is not checked: such a
- * name is looked for like any other. A name with no canonical form (not
- * UTF-8, a broken escape, an escaped /, \ or NUL) is found only raw.
+ * an exact name wins; otherwise the first equivalent entry in the directory
+ * is read, and a later one is read only by its exact name. The 3D view finds
+ * the settings entries by this equivalence, while the parse path finds them
+ * by their raw name. The rest of the part-name grammar (an empty segment, a
+ * segment ending in a dot, an escaped unreserved character) is not checked:
+ * such a name is looked for like any other. A name with no canonical form
+ * (not UTF-8, a broken escape, an escaped /, \ or NUL) is found only raw.
  *
  * The work is charged before it is done: each distinct name not found raw,
  * once, by its length, and the index each entry's key by its length, so it

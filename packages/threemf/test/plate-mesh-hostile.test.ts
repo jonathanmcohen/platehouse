@@ -603,6 +603,9 @@ describe("part-name index", () => {
     }
     // The plain box, with the missing part left out.
     expect((run.outcome as PlateMesh).instances).toHaveLength(1);
+    // The index ran: every entry's key was charged by its length.
+    const keys = [...head, ...padding.map((e) => e.name)];
+    expect(run.report?.work).toBeGreaterThanOrEqual(keys.reduce((sum, k) => sum + k.length, 0));
   });
 
   it("an index over long names is charged per character", async () => {
