@@ -115,6 +115,23 @@ describe("Spanish and French wording of a time left", () => {
       "1 plateau en attente d'estimation, encore environ 1 heure.",
     );
   });
+
+  it("French and Spanish put an article before the plate in the queued message", () => {
+    const plate = (locale: string, messages: Messages) =>
+      say(locale, messages, "activity.plate", { index: 2 });
+    expect(say("fr", fr, "model.numbers.queued", { plate: plate("fr", fr) })).toContain(
+      "pour le plateau 2",
+    );
+    expect(say("es", es, "model.numbers.queued", { plate: plate("es", es) })).toContain(
+      "para la placa 2",
+    );
+    expect(
+      say("fr", fr, "model.numbers.queuedIn", { plate: plate("fr", fr), file: "x.3mf" }),
+    ).toContain("pour le plateau 2");
+    expect(
+      say("es", es, "model.numbers.queuedIn", { plate: plate("es", es), file: "x.3mf" }),
+    ).toContain("para la placa 2");
+  });
 });
 
 describe("English wording", () => {
