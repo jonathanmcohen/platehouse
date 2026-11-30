@@ -706,6 +706,42 @@ describe("file downloads", () => {
       },
     );
 
+    it.each(["http://192.168.1.99/x", "data:text/plain,hi", "file:///x"])(
+      "offers no entry to copy for a redirect that is not https: %s",
+      async (target) => {
+        const s = setup(library());
+        server.use(lan(target));
+        const r = await s.run(["--apply"]);
+        const reason = r.report?.models.find((m) => m.manyfoldId === "m3")?.files[0]?.reason;
+        expect(reason).toContain("refusing a redirect to a private address");
+        expect(reason).toContain("only https redirects are followed");
+        expect(reason).not.toContain(":443");
+        expect(reason).not.toContain("--allow-redirect-host");
+        expect(seen.some((x) => x.url.includes("192.168.1.99"))).toBe(false);
+      },
+    );
+
+    it.each(["https://a..b/x", "https://*/x"])(
+      "offers no entry to copy for an https host the flag cannot take: %s",
+      async (target) => {
+        const s = setup(library());
+        server.use(lan(target));
+        const r = await s.run(["--apply"]);
+        const reason = r.report?.models.find((m) => m.manyfoldId === "m3")?.files[0]?.reason;
+        expect(reason).toContain("refusing a redirect to a private address");
+        expect(reason).toContain("this host cannot be allowed");
+        expect(reason).not.toContain("--allow-redirect-host");
+      },
+    );
+
+    it("still offers an https private redirect its own host and port to copy", async () => {
+      const s = setup(library());
+      server.use(lan("https://192.168.1.99:8443/x"));
+      const r = await s.run(["--apply"]);
+      const reason = r.report?.models.find((m) => m.manyfoldId === "m3")?.files[0]?.reason;
+      expect(reason).toMatch(/allow it with --allow-redirect-host 192\.168\.1\.99:8443$/);
+    });
+
     it("still refuses an allowed host that is not https", async () => {
       const s = setup(library());
       server.use(lan("http://minio/x"));

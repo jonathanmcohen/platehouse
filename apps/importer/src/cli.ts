@@ -29,10 +29,12 @@
 // name that only resolves on a local network, is refused. A Manyfold whose
 // object store is on the LAN names it with --allow-redirect-host <host> or
 // <host>:<port> (no port means 443; an IPv6 address with a port is in
-// brackets; repeat the flag for each host), else MANYFOLD_ALLOW_REDIRECT_HOSTS
-// (comma-separated). A loopback, link-local or unspecified address cannot be
-// allowed. Only the privacy check is skipped for an allowed host, never the
-// https, token or hop rules.
+// brackets; repeat the flag for each host), with
+// MANYFOLD_ALLOW_REDIRECT_HOSTS (comma-separated), or both: every flag and
+// every entry of the variable are merged into one list. A loopback,
+// link-local or unspecified address, or a common loopback alias such as
+// localhost.localdomain, cannot be allowed. Only the privacy check is
+// skipped for an allowed host, never the https, token or hop rules.
 //
 // It reads Manyfold with one read-scoped token and writes to Platehouse only
 // through the Public API v1, with a Platehouse API token. A dry run is the
@@ -461,7 +463,11 @@ async function importModel(
     outcomeOf({ ...base, newModel, files }, changed, problems, "nothing missing"),
     plan,
   );
-  if (stop !== null) return { result: { ...result, outcome: "failed", reason: stop }, stop };
+  if (stop !== null) {
+    // The stop comes first; the reasons the row was built with stay after it.
+    const reason = result.reason === null ? stop : `${stop}; ${result.reason}`;
+    return { result: { ...result, outcome: "failed", reason }, stop };
+  }
   return done(result);
 }
 

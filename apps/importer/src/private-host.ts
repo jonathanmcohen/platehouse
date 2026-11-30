@@ -85,9 +85,24 @@ function localV4(a: number, b: number): boolean {
 }
 
 /**
+ * The names hosts files commonly give the loopback address, besides
+ * localhost. Names are never looked up, so only these fixed spellings count.
+ */
+const LOOPBACK_ALIASES = new Set([
+  "localhost.localdomain",
+  "localhost4",
+  "localhost6",
+  "localhost4.localdomain4",
+  "localhost6.localdomain6",
+  "ip6-localhost",
+  "ip6-loopback",
+]);
+
+/**
  * Whether a URL hostname is loopback, link-local or unspecified, in any IPv6
- * form that carries such an IPv4 address too, or localhost or a name under
- * it. These can never be allowed as a redirect target.
+ * form that carries such an IPv4 address too, in local-use NAT64, or
+ * localhost, a name under it or a common loopback alias. These can never be
+ * allowed as a redirect target.
  */
 export function isLocalHost(hostname: string): boolean {
   const host = normalised(hostname);
@@ -101,10 +116,13 @@ export function isLocalHost(hostname: string): boolean {
     if (g === null) return true; // cannot read it, so do not allow it
     if (g.slice(0, 7).every((x) => x === 0) && ((g[7] ?? 0) === 0 || g[7] === 1)) return true;
     if (((g[0] ?? 0) & 0xffc0) === 0xfe80) return true;
+    // 64:ff9b:1::/48 is local-use NAT64: whatever it carries, no object
+    // store lives there, so the whole /48 is never allowed.
+    if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true;
     const v4 = carriedV4(g);
     return v4 !== null && localV4(v4[0], v4[1]);
   }
-  return host === "localhost" || host.endsWith(".localhost");
+  return host === "localhost" || host.endsWith(".localhost") || LOOPBACK_ALIASES.has(host);
 }
 
 /** A host --allow-redirect-host allows, as the URL parser writes a hostname. */

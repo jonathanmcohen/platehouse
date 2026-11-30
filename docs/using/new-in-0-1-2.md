@@ -17,7 +17,9 @@ simply delays it until it is upgraded.
 
 If you run the Manyfold importer with `--allow-redirect-host` or `MANYFOLD_ALLOW_REDIRECT_HOSTS` and
 your object store is not on port 443, add its port, for example `minio.lan:9000`. A host with no
-port now means port 443 only. See [Importing from Manyfold](./importing-from-manyfold.md).
+port now means port 443 only. A loopback, link-local or unspecified address, or a loopback name
+such as `localhost` or `localhost.localdomain`, in that list now stops the importer at start-up;
+remove it. See [Importing from Manyfold](./importing-from-manyfold.md).
 
 ## Changes
 

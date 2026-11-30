@@ -34,7 +34,8 @@
 //   --allow-redirect-host. That flag takes host or host:port (no port means
 //   443; an IPv6 address with a port is bracketed), and a loopback,
 //   link-local or unspecified address cannot be allowed: the refusal says
-//   so and offers no flag to copy. At most 3 redirects. Every redirect's query,
+//   so and offers no flag to copy, as for a redirect that is not https.
+//   At most 3 redirects. Every redirect's query,
 //   one back to Manyfold's own host included, goes to the sensitive callback
 //   before the redirect is followed or refused, and each sensitive value of
 //   such a query (a signature, a credential, a session token) is handed to
@@ -65,8 +66,8 @@ import {
   type AllowedHost,
   allowedKey,
   formatAllowedHost,
-  isLocalHost,
   isPrivateHost,
+  parseAllowedHost,
 } from "./private-host.js";
 import { quoteBody } from "./redact.js";
 
@@ -735,11 +736,23 @@ export function createManyfold(options: ManyfoldOptions): Manyfold {
           isPrivateHost(next.hostname) &&
           !allowedRedirectHosts.has(allowedKey(next))
         ) {
-          // An address that can never be allowed gets no suggestion to copy.
-          const wayOut = isLocalHost(next.hostname)
-            ? "a loopback, link-local or unspecified address cannot be allowed"
-            : "if this is your object store, allow it with --allow-redirect-host " +
+          // A suggestion to copy only when allowing it would let the
+          // redirect through: never for one that is not https, nor for a
+          // host the flag refuses.
+          const entry = parseAllowedHost(allowedKey(next));
+          let wayOut: string;
+          if (next.protocol !== "https:") {
+            wayOut = "only https redirects are followed";
+          } else if ("refused" in entry) {
+            wayOut =
+              entry.refused === "local"
+                ? "a loopback, link-local or unspecified address cannot be allowed"
+                : "this host cannot be allowed";
+          } else {
+            wayOut =
+              "if this is your object store, allow it with --allow-redirect-host " +
               allowedKey(next);
+          }
           throw new ManyfoldError(
             `GET ${downloadPath(url)}: refusing a redirect to a private address, to ${next.host}; ` +
               wayOut,

@@ -455,7 +455,8 @@ describe("the report", () => {
     const data: StubData = {
       creators: [],
       collections: [],
-      models: [{ id: "s1", name: "Stopped Model", files }],
+      // A tag over the label limit, so the model's line has a left-out note.
+      models: [{ id: "s1", name: "Stopped Model", files, keywords: ["k".repeat(101)] }],
     };
     // The clock jumps once the model's own record has been asked for, so a 401
     // is old enough to renew the token.
@@ -494,6 +495,9 @@ describe("the report", () => {
     });
     expect(model?.files[2]?.reason).toContain("the Manyfold token could not be renewed");
     expect(model?.files[3]?.reason).toBe("the run stopped before this file");
+    // The stop comes first, and the notes the model's line already had stay.
+    expect(model?.reason).toMatch(/^the Manyfold token could not be renewed/);
+    expect(model?.reason).toContain("left out");
     expect(asked).toBe(3);
   });
 });

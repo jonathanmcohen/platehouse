@@ -123,6 +123,34 @@ describe("parseAllowedHost", () => {
     expect(parseAllowedHost(entry)).toEqual({ refused: "local" });
   });
 
+  it.each([
+    "[64:ff9b:1::]",
+    "[64:ff9b:1::7f00:1]",
+    "[64:ff9b:1::a9fe:a9fe]",
+    "[64:ff9b:1:abcd::c0a8:114]:9000",
+    "64:ff9b:1::1",
+  ])(
+    "refuses local-use NAT64 (64:ff9b:1::/48) as an address that cannot be allowed: %s",
+    (entry) => {
+      expect(parseAllowedHost(entry)).toEqual({ refused: "local" });
+    },
+  );
+
+  it.each([
+    "localhost.localdomain",
+    "localhost4",
+    "localhost6",
+    "localhost4.localdomain4",
+    "localhost6.localdomain6",
+    "ip6-localhost",
+    "ip6-loopback",
+    "LOCALHOST.LocalDomain",
+    "Localhost4.",
+    "IP6-LOOPBACK.:9000",
+  ])("refuses a loopback alias name as an address that cannot be allowed: %s", (entry) => {
+    expect(parseAllowedHost(entry)).toEqual({ refused: "local" });
+  });
+
   it.each(["[minio.lan]", "[192.168.1.20]"])(
     "refuses brackets around a name or an IPv4 address: %s",
     (entry) => {
@@ -159,14 +187,27 @@ describe("parseAllowedHost", () => {
 });
 
 describe("isLocalHost", () => {
-  it.each(["127.0.0.1", "[::1]", "[fe80::1]", "localhost", "a.localhost"])(
-    "is true for %s",
-    (host) => {
-      expect(isLocalHost(host)).toBe(true);
-    },
-  );
+  it.each([
+    "127.0.0.1",
+    "[::1]",
+    "[fe80::1]",
+    "localhost",
+    "a.localhost",
+    "[64:ff9b:1::c0a8:114]",
+    "localhost.localdomain",
+    "ip6-localhost",
+  ])("is true for %s", (host) => {
+    expect(isLocalHost(host)).toBe(true);
+  });
 
-  it.each(["192.168.1.20", "[fd00::1]", "minio.lan"])("is false for %s", (host) => {
+  it.each([
+    "192.168.1.20",
+    "[fd00::1]",
+    "minio.lan",
+    "[64:ff9b::c0a8:114]",
+    "nas.localdomain",
+    "localhost7",
+  ])("is false for %s", (host) => {
     expect(isLocalHost(host)).toBe(false);
   });
 });

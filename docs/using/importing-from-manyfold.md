@@ -19,10 +19,12 @@ happy with the result.
   can reach both servers. The importer is not part of the app image.
 - Both servers on **https**. The importer refuses a plain http address, and it sends its tokens only
   to the two addresses you give it (a file download that Manyfold redirects to its object store is
-  fetched with no token at all). A redirect to a private, loopback or link-local address, or to a name
-  without a dot or ending in `.local`, `.localhost`, `.home.arpa`, `.internal` or `.localdomain`, is
-  refused unless you name its host, and its port when it is not 443, with `--allow-redirect-host`
-  (see the options below). Names are not looked up for this check.
+  fetched with no token at all). A redirect to a private address, or to a name without a dot or
+  ending in `.local`, `.home.arpa`, `.internal` or `.localdomain`, is refused unless you name its
+  host, and its port when it is not 443, with `--allow-redirect-host` (see the options below). A
+  loopback, link-local or unspecified address, or a loopback name such as `localhost`,
+  `api.localhost` or `localhost.localdomain`, is always refused and cannot be allowed. Names are
+  not looked up for this check.
 - A Manyfold OAuth application that allows the client credentials grant with the `read` scope. Its
   client id and client secret are what the importer signs in with. The importer stops before reading
   anything if Manyfold grants it more than `read`. The token is renewed during a long import, shortly
@@ -78,9 +80,9 @@ Other options:
   object store is on your own network, such as `--allow-redirect-host minio.lan:9000` or
   `--allow-redirect-host 192.168.1.20`. With no port it means 443. Give one host per flag, with no
   scheme or path; an IPv6 address with a port goes in brackets, as `[fd00::1]:9000`. Loopback,
-  link-local and unspecified addresses (such as `127.0.0.1`, `169.254.169.254` or `0.0.0.0`) cannot
-  be allowed. The redirect is still https only, still fetched with no token, and still counts
-  toward the 3-redirect limit.
+  link-local and unspecified addresses (such as `127.0.0.1`, `169.254.169.254` or `0.0.0.0`), and
+  loopback names (such as `localhost` or `localhost.localdomain`), cannot be allowed. The redirect
+  is still https only, still fetched with no token, and still counts toward the 3-redirect limit.
 
 ## Running it again
 
