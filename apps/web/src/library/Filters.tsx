@@ -77,7 +77,6 @@ export function Filters({ tags }: FiltersProps) {
             <button
               type="button"
               className="studio-chip"
-              aria-expanded={expanded}
               onClick={() => setExpanded((open) => !open)}
             >
               {expanded ? t("library.tags.fewer") : t("library.tags.more", { count: hidden })}
