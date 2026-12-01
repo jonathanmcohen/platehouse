@@ -50,6 +50,7 @@ const DERIVED_MODULES = [
   "queueing.ts",
   "record.ts",
   "render-recorder.ts",
+  "run.ts",
   "scad.ts",
   "step.ts",
   "working-copies.ts",
