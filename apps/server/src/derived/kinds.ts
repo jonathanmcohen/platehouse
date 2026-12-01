@@ -334,6 +334,14 @@ export const STATUS_OF: Readonly<Record<DerivedKind, StatusColumns>> = {
   [DERIVED_KINDS.previewStep]: PREVIEW_STATE,
 };
 
+/** Which recorder writes each kind's state: the render recorder or the picture recorder. */
+export const RECORDER_OF: Readonly<Record<DerivedKind, "render" | "picture">> = {
+  [DERIVED_KINDS.renderScad]: "render",
+  [DERIVED_KINDS.convertStep]: "render",
+  [DERIVED_KINDS.renderStl]: "picture",
+  [DERIVED_KINDS.previewStep]: "picture",
+};
+
 /** Whether a job kind makes a preview picture (render-stl, preview-step). */
 export function isPreviewKind(kind: unknown): boolean {
   return kind === DERIVED_KINDS.renderStl || kind === DERIVED_KINDS.previewStep;

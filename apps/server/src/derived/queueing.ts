@@ -24,14 +24,11 @@ import {
   DerivedError,
   type DerivedJob,
   hasDerived,
-  isPreviewKind,
   JOB_KIND_OF,
   LIVE_STATES,
   NOT_DERIVABLE_MESSAGE,
   NOT_FOUND_MESSAGE,
-  STATUS_OF,
   slicerSendOptions,
-  stateSet,
   TOO_LARGE,
   WRONG_TYPE_MESSAGE,
 } from "./kinds.js";
@@ -48,8 +45,8 @@ export function createQueueing(
   const { db, store, deps, repos, convertExpiry, retry, deleteQuietly, jobsOfFile, lockModel } =
     ctx;
   const { recomputePreview } = pictures;
-  const { lockedRenders, previousSentence } = renders;
-  const { commitQueueFailed } = record;
+  const { lockedRenders } = renders;
+  const { recorderFor, commitQueueFailed } = record;
 
   /**
    * Queues a render or mesh of the file's current source and marks it
@@ -109,13 +106,12 @@ export function createQueueing(
         // A file that still shows renders of an earlier source keeps saying
         // so while it is pending (issue #146).
         const row = await lockedRenders(trx, file.id);
-        const message = row === undefined ? null : await previousSentence(trx, row, job.kind);
         // A render or a mesh is marked pending here; a picture's status
         // follows from the job just queued (recomputePreview).
         await trx
           .updateTable("files")
           .set({
-            ...(isPreviewKind(job.kind) ? {} : stateSet(STATUS_OF[job.kind], "pending", message)),
+            ...(await recorderFor(job.kind).onQueued(trx, row, job.kind)),
             updatedAt: sql<Date>`now()`,
           })
           .where("id", "=", file.id)
@@ -246,14 +242,13 @@ export function createQueueing(
       // The file keeps its source and renders until the replacement renders,
       // so renders of an earlier source keep their sentence (issue #146).
       const row = await lockedRenders(trx, file.id);
-      const message = row === undefined ? null : await previousSentence(trx, row, job.kind);
       // A replacement not yet saved changes nothing about the current
       // source's picture (issue #389), so a picture job marks nothing here;
       // a render or a mesh is marked pending as before.
       await trx
         .updateTable("files")
         .set({
-          ...(isPreviewKind(job.kind) ? {} : stateSet(STATUS_OF[job.kind], "pending", message)),
+          ...(await recorderFor(job.kind).onQueued(trx, row, job.kind)),
           updatedAt: sql<Date>`now()`,
         })
         .where("id", "=", file.id)
