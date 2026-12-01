@@ -9,7 +9,7 @@ import { bossDb } from "../jobs/boss.js";
 import { QUEUE } from "../jobs/queues.js";
 import { createRepos } from "../repos/index.js";
 import { blobKey } from "../storage/keys.js";
-import { afterSentence, type RenderOutput } from "./client.js";
+import type { RenderOutput } from "./client.js";
 import type { DerivedContext, Recorder } from "./context.js";
 import {
   COLUMN_OF,
@@ -20,8 +20,6 @@ import {
   type DerivedKind,
   type DerivedStatus,
   isPreviewKind,
-  PREVIOUS_RENDERS,
-  PREVIOUS_RENDERS_SENTENCE_OF,
   type PutOutput,
   RECORDER_OF,
   STATUS_OF,
@@ -38,7 +36,7 @@ export function createRecord(
 ) {
   const { db, store, deps, retry, deleteQuietly, discardStaged } = ctx;
   const { recomputePreview, pictureFailure } = pictures;
-  const { settledOutcome, rendersPredate, previousSentence, earlierPreviews } = renders;
+  const { settledOutcome, previousSentence, earlierPreviews } = renders;
 
   /** The recorder that writes this kind's state: pictures' or renders'. */
   const recorderFor = (kind: DerivedKind): Recorder =>
@@ -167,16 +165,7 @@ export function createRecord(
     // picture (a STEP conversion's new mesh) clears it too. A picture job
     // that succeeds also clears its source's failed attempt.
     const pictureFacts = columns.includes("renderPngBlobId")
-      ? {
-          previewSourceBlobId: derived.renderPngBlobId ? source.id : null,
-          ...(isPreviewKind(jobKind)
-            ? {
-                previewFailureSourceBlobId: null,
-                previewFailureMessage: null,
-                previewFailureReason: null,
-              }
-            : {}),
-        }
+      ? { previewSourceBlobId: derived.renderPngBlobId ? source.id : null }
       : {};
 
     await trx
@@ -187,11 +176,10 @@ export function createRecord(
         ...(replacing
           ? { blobId: source.id, size: source.size ?? 0, sha256: source.sha256 ?? Buffer.alloc(0) }
           : {}),
-        // A render or a mesh writes its own status; a picture's follows from
-        // the facts (recomputePreview, called by every caller of swapIn).
-        ...(isPreviewKind(jobKind)
-          ? {}
-          : stateSet(STATUS_OF[jobKind], outcome.status, outcome.message)),
+        // A render or a mesh writes its own status; a picture clears its
+        // source's failed attempt and its status follows from the facts
+        // (recomputePreview, called by every caller of swapIn).
+        ...recorderFor(jobKind).onStored(jobKind, outcome),
         updatedAt: sql<Date>`now()`,
       })
       .where("id", "=", row.id)
@@ -304,19 +292,14 @@ export function createRecord(
     let oldKeys: string[] = [];
     await db.transaction().execute(async (trx) => {
       const row = await lockFor(trx, file, source, replacing, meshId);
-      // After this write the file's source is source (the rejected one), and
-      // its kept renders stay as they are.
-      const predate = await rendersPredate(trx, row, jobKind, source.id, replacing);
-      const lead = PREVIOUS_RENDERS[jobKind];
-      const message =
-        predate && lead !== null ? afterSentence(lead, programMessage) : programMessage;
-      const dropped = await earlierPreviews(trx, row, jobKind, source.id, replacing);
-      const outcome = await settledOutcome(
+      const recorder = recorderFor(jobKind);
+      const dropped = await earlierPreviews(
         trx,
-        file.id,
+        row,
+        jobKind,
+        recorder.kept(jobKind),
         source.id,
-        { status: "failed", message },
-        predate ? PREVIOUS_RENDERS_SENTENCE_OF[jobKind] : null,
+        replacing,
       );
       const cleared: Partial<Record<DerivedColumn, null>> = {};
       for (const c of dropped.columns) cleared[c] = null;
@@ -336,9 +319,7 @@ export function createRecord(
           // A picture job records its failed attempt for the source (now the
           // file's, when it was a replacement) and its status follows from
           // that (issue #389); a render or a mesh writes its own status.
-          ...(isPreviewKind(jobKind)
-            ? pictureFailure(source.id, "render_failed", message)
-            : stateSet(STATUS_OF[jobKind], outcome.status, outcome.message)),
+          ...(await recorder.onRenderFailed(trx, row, jobKind, source, replacing, programMessage)),
           updatedAt: sql<Date>`now()`,
         })
         .where("id", "=", row.id)

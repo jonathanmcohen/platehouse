@@ -95,6 +95,14 @@ export function createPictureRecorder(ctx: DerivedContext) {
     onQueued: async () => ({}),
     onQueueFailed: async (_trx, row) =>
       pictureFailure(row.blobId, "queue_failed", DERIVED_MESSAGES.previewQueueFailed),
+    kept: () => [],
+    onStored: () => ({
+      previewFailureSourceBlobId: null,
+      previewFailureMessage: null,
+      previewFailureReason: null,
+    }),
+    onRenderFailed: async (_trx, _row, _kind, source, _replacing, programMessage) =>
+      pictureFailure(source.id, "render_failed", programMessage),
   };
 
   return { recomputePreview, pictureFailure, recorder };
