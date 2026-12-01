@@ -45,6 +45,7 @@ const DERIVED_MODULES = [
   "picture-recorder.ts",
   "picture.ts",
   "preview.ts",
+  "record.ts",
   "render-recorder.ts",
   "scad.ts",
   "step.ts",
