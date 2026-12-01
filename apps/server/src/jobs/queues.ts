@@ -38,7 +38,7 @@
 // test checks that the running server schedules and runs every maintenance
 // task, that one included.
 import type { JobWithMetadata, PgBoss } from "pg-boss";
-import { CHECK_RENDERS_CRON } from "../derived/derived.js";
+import { CHECK_RENDERS_CRON } from "../derived/kinds.js";
 import type { IngestInput, IngestResult } from "../ingest/ingest.js";
 import { INGEST_CONCURRENCY } from "../ingest/read-limit.js";
 import { RECONVERT_PAUSED } from "../library/reconvert.js";
