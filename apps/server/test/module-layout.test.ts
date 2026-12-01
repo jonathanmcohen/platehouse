@@ -21,6 +21,17 @@ import type {
   RenderCheckResult,
 } from "../src/derived/derived.js";
 import { createDerived } from "../src/derived/derived.js";
+import type {
+  ImportedFile,
+  ImportedQuery,
+  InboxName,
+  InboxPass,
+  InboxProbes,
+  InboxWatcher,
+  InboxWatcherDeps,
+  StoredFile,
+} from "../src/inbox/watch.js";
+import { createInboxWatcher } from "../src/inbox/watch.js";
 
 const SRC = fileURLToPath(new URL("../src/", import.meta.url));
 
@@ -35,6 +46,9 @@ const DERIVED_MODULES = [
   "step.ts",
   "working-copies.ts",
 ];
+
+/** The modules src/inbox/ holds. */
+const INBOX_MODULES = ["watch.ts"];
 
 /** The .ts file names directly under src/<dir>/, sorted. */
 function sources(dir: string): string[] {
@@ -116,6 +130,122 @@ describe("the layout of the render code and the inbox watcher", () => {
 
   test("src/derived/ holds exactly its modules", () => {
     expect(sources("derived")).toEqual(DERIVED_MODULES);
+  });
+});
+
+describe("the inbox folder's files", () => {
+  test("src/inbox/ holds exactly its modules", () => {
+    expect(sources("inbox")).toEqual(INBOX_MODULES);
+  });
+
+  test("every inbox module takes fs from node:fs/promises", () => {
+    const offenders: string[] = [];
+    for (const name of sources("inbox")) {
+      const file = join(SRC, "inbox", name);
+      const text = readFileSync(file, "utf8");
+      for (const specifier of specifiers(file)) {
+        if (specifier === "fs" || specifier === "fs/promises")
+          offenders.push(`${name}: ${specifier}`);
+      }
+      // The tests mock node:fs/promises, so only types and constants come from node:fs.
+      const fromFs = [...text.matchAll(/^import\s[^;]*?\sfrom\s*["']node:fs["'];/gms)].map(
+        (m) => m[0],
+      );
+      for (const statement of fromFs) {
+        if (!/^import type \{/.test(statement) && !/^import \{\s*constants\s*\}/.test(statement)) {
+          offenders.push(`${name}: ${statement}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  /** Variables the watcher reassigns: only their own module may mention them. */
+  const STATE_OWNERS = [
+    ["passCut", "watch.ts"],
+    ["passCursor", "watch.ts"],
+  ] as const;
+
+  test.each(STATE_OWNERS)("%s is assigned only in %s", (name, owner) => {
+    const mentions = sources("inbox").filter((file) =>
+      new RegExp(`\\b${name}\\b`).test(readFileSync(join(SRC, "inbox", file), "utf8")),
+    );
+    expect(mentions).toEqual([owner]);
+  });
+});
+
+describe("watch.ts's public surface", () => {
+  test("watch.ts's runtime exports are unchanged", async () => {
+    expect(Object.keys(await import("../src/inbox/watch.js")).sort()).toEqual([
+      "BACKOFF_FIRST_MS",
+      "BACKOFF_MAX_MS",
+      "CHANGED_REASON",
+      "CONTROL_CHARS_REASON",
+      "COPY_DIR",
+      "FAILED_DIR",
+      "HELD_REASON",
+      "HOLD_ASIDE_PREFIX",
+      "HOLD_COPY_PREFIX",
+      "HOLD_PREFIX",
+      "INBOX_PASS_LIMIT",
+      "MAX_INBOX_BYTES",
+      "MAX_INBOX_IDS",
+      "NON_UTF8_REASON",
+      "OPEN_SETTLED",
+      "POLL_MS",
+      "PROBE_TIMEOUT_MS",
+      "PUT_BACK_FAILED_REASON",
+      "REASON_SUFFIX",
+      "STILL_WRITING_REASON",
+      "STRIKES",
+      "SWAPPED_REASON",
+      "TOO_LARGE_REASON",
+      "UNCHECKED_REASON",
+      "UNCONFIRMED_REASON",
+      "UNREMOVED_REASON",
+      "asideName",
+      "createInboxWatcher",
+      "failedName",
+      "inboxFileId",
+      "inboxName",
+      "inboxProbes",
+      "isIgnoredName",
+      "parseReasonFile",
+      "reasonCode",
+      "reasonFileText",
+      "repeatedErrorReason",
+      "tooLargeReason",
+    ]);
+  });
+
+  test("createInboxWatcher still returns pollOnce, start and stop", () => {
+    const watcher = createInboxWatcher({
+      dir: "/nowhere/inbox",
+      settleSeconds: 15,
+      tmpDir: "/nowhere/tmp",
+      ingest: { ingestFile: async () => ({}) as never },
+      storedFile: async () => undefined,
+      findImported: async () => [],
+      onIngested: async () => undefined,
+      probes: {
+        database: async () => undefined,
+        store: async () => undefined,
+        tmpDir: async () => undefined,
+      },
+    });
+    expect(Object.keys(watcher).sort()).toEqual(["pollOnce", "start", "stop"]);
+  });
+
+  // Compile-time checks, like the derived ones below.
+  test("watch.ts still exports its types", () => {
+    expectTypeOf<ImportedFile>().not.toBeNever();
+    expectTypeOf<ImportedQuery>().not.toBeNever();
+    expectTypeOf<InboxName>().not.toBeNever();
+    expectTypeOf<InboxPass>().not.toBeNever();
+    expectTypeOf<InboxProbes>().not.toBeNever();
+    expectTypeOf<InboxWatcher>().not.toBeNever();
+    expectTypeOf<InboxWatcherDeps>().not.toBeNever();
+    expectTypeOf<StoredFile>().not.toBeNever();
   });
 });
 

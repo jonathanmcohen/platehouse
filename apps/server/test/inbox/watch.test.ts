@@ -3488,6 +3488,43 @@ describe("a temp folder that will not take the copy", () => {
     },
   );
 
+  test("once the temp folder takes a copy again it says so once, and a later copy fault starts its wait again at BACKOFF_FIRST_MS", async () => {
+    const [, breakEnospc] = breakers[0] ?? [];
+    if (breakEnospc === undefined) throw new Error("the ENOSPC breaker is missing");
+    const fake = fakeIngest();
+    const w = watcher(fake);
+    const first = join(inbox, "a.stl");
+    await writeFile(first, "solid a\nendsolid a\n");
+    const mend = await breakEnospc();
+    if (mend === undefined) throw new Error("the ENOSPC breaker cannot run here");
+    await w.pollOnce();
+    await tick(w, 15_000);
+    // The waits are 5, 10 and 20 s, so without the reset the next one would be 40 s.
+    await tick(w, 5_000);
+    await tick(w, 5_000);
+    await tick(w, 5_000);
+    await mend();
+    const early = await tick(w, 15_000);
+    expect(early.imported).toEqual([]);
+    const back = await tick(w, 5_000);
+    expect(back.imported.map((i) => i.name)).toEqual(["a.stl"]);
+    expect(lines.filter((l) => l.includes("takes the copy again"))).toHaveLength(1);
+
+    // A later fault is a new one: its first wait is BACKOFF_FIRST_MS, not 40 s.
+    const second = join(inbox, "b.stl");
+    await writeFile(second, "solid b\nendsolid b\n");
+    await breakEnospc();
+    lines.length = 0;
+    await w.pollOnce();
+    await tick(w, 15_000);
+    const waits = lines.filter((l) => l.includes("The next try is in"));
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toContain("The next try is in 5 s");
+    expect(waits[0]).not.toContain("40 s");
+    expect(fake.calls).toEqual(["a.stl"]);
+    expect(await exists(second)).toBe(true);
+  });
+
   test("a TMP_DIR that is not a folder is an outage the temp folder check confirms, and the inbox imports once it is a folder", async () => {
     const tmp = join(root, "tmp");
     await writeFile(tmp, "a file where the temp folder should be\n");
@@ -4396,6 +4433,45 @@ describe("error text in inbox log lines", () => {
 });
 
 describe("polling", () => {
+  // Each pass lists the inbox once, so the listings count the passes. A real
+  // wait is needed: the claim is that nothing runs, and pollMs is 5 ms.
+  async function passesInOneQuarterSecond(w: ReturnType<typeof createInboxWatcher>) {
+    let passes = 0;
+    fsHooks.beforeReaddir = async (p) => {
+      if (p === inbox) passes += 1;
+    };
+    w.start();
+    await new Promise((r) => setTimeout(r, 250));
+    await w.stop();
+    return passes;
+  }
+
+  test("during an outage, start() runs no pass before the next check is due", async () => {
+    const fake = fakeIngest(() => {
+      throw new IngestError(
+        "storage_unavailable",
+        "Storage is unavailable right now; nothing was saved",
+      );
+    });
+    const { probes } = checks(() => true);
+    // The clock is static, so the next check stays 5 s away for the whole wait.
+    const w = watcher(fake, { pollMs: 5, probes });
+    await writeFile(join(inbox, "a.stl"), "solid a\nendsolid a\n");
+    await w.pollOnce();
+    const armed = await tick(w, 15_000);
+    expect(armed.waiting).toBe(true);
+    expect(await passesInOneQuarterSecond(w)).toBe(1);
+  });
+
+  test("with no outage, start() polls every pollMs", async () => {
+    const fake = fakeIngest();
+    const w = watcher(fake, { pollMs: 5 });
+    await writeFile(join(inbox, "a.stl"), "solid a\nendsolid a\n");
+    await w.pollOnce();
+    await tick(w, 15_000);
+    expect(await passesInOneQuarterSecond(w)).toBeGreaterThanOrEqual(5);
+  });
+
   test("a missing inbox folder is created", async () => {
     await rm(inbox, { recursive: true });
     const w = watcher(fakeIngest());
