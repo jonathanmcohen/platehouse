@@ -21,7 +21,7 @@ test("the upload dialog keeps Tab and Shift+Tab inside it", async ({ page }) => 
   for (let press = 1; press <= 12; press += 1) {
     await page.keyboard.press("Tab");
     const inside = await page.evaluate(
-      () => document.activeElement?.closest('[role="dialog"]') !== null,
+      () => (document.activeElement?.closest('[role="dialog"]') ?? null) !== null,
     );
     expect(inside, `focus is inside the dialog after Tab ${press}`).toBe(true);
   }

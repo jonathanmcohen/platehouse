@@ -227,7 +227,7 @@ async function render(path: string) {
 /** Opens the upload dialog WithOverlays renders. */
 let openUpload: () => void = () => undefined;
 
-/** The library with the shell's menu and the upload dialog beside it, as main.tsx mounts them. */
+/** The library with the shell's menu and the upload dialog beside it, as App.tsx mounts them. */
 function WithOverlays() {
   const [open, setOpen] = useState(false);
   openUpload = () => setOpen(true);
@@ -242,7 +242,7 @@ function WithOverlays() {
   );
 }
 
-/** The library with the upload dialog beside it, opened by a file drop as main.tsx does. */
+/** The library with the upload dialog beside it, opened by a file drop as App.tsx does. */
 function DropOpensUpload() {
   const [files, setFiles] = useState<File[] | null>(null);
   return (
