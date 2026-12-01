@@ -5,7 +5,7 @@ import type { Transaction } from "kysely";
 import type { DB, PreviewFailureReason } from "../db/types.js";
 import { DERIVED_MESSAGES } from "./client.js";
 import type { DerivedContext, Recorder } from "./context.js";
-import { isPreviewKind, LIVE_STATES } from "./kinds.js";
+import { isPreviewKind, LIVE_STATES, OUTAGES } from "./kinds.js";
 import { previewState } from "./picture.js";
 
 export function createPictureRecorder(ctx: DerivedContext) {
@@ -103,6 +103,17 @@ export function createPictureRecorder(ctx: DerivedContext) {
     }),
     onRenderFailed: async (_trx, _row, _kind, source, _replacing, programMessage) =>
       pictureFailure(source.id, "render_failed", programMessage),
+    alreadyOk: () => false,
+    // A picture job records its failed attempt only for the file's own
+    // source: a replacement that is not saved changes nothing about the
+    // current source, so it never changes the picture's status (issue
+    // #389). A picture of the current source stays ok either way.
+    onFinalFailure: async (_trx, _row, _kind, source, replacing, message, reason) =>
+      replacing ? null : pictureFailure(source.id, reason, message),
+    outageMessage: (outage) => OUTAGES[outage].previewMessage,
+    recordsTempFailure: true,
+    onStale: (fileId, selfJobId) =>
+      ctx.db.transaction().execute((trx) => recomputePreview(trx, fileId, selfJobId)),
   };
 
   return { recomputePreview, pictureFailure, recorder };
