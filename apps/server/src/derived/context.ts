@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import type { SlicerTimeouts } from "@platehouse/slicer-contract";
 import { type Kysely, sql, type Transaction } from "kysely";
 import type { PgBoss } from "pg-boss";
-import type { DB, ModelFile, PreviewFailureReason } from "../db/types.js";
+import type { Blob, DB, ModelFile, PreviewFailureReason } from "../db/types.js";
 import type { SlicerState } from "../estimates/slicer-state.js";
 import { bossDb } from "../jobs/boss.js";
 import { QUEUE, SLICER_RETRY } from "../jobs/queues.js";
@@ -18,6 +18,7 @@ import {
   type DerivedColumn,
   type DerivedJob,
   type DerivedKind,
+  type DerivedStatus,
   slicerTarget,
 } from "./kinds.js";
 
@@ -83,6 +84,19 @@ export interface Recorder {
     trx: Transaction<DB>,
     row: Pick<ModelFile, "blobId" | DerivedColumn>,
     kind: DerivedKind,
+  ): Promise<FileSet>;
+  /** Columns a render failure leaves attached as the previous version's. */
+  kept(kind: DerivedKind): readonly DerivedColumn[];
+  /** Set when outputs are swapped in. */
+  onStored(kind: DerivedKind, outcome: { status: DerivedStatus; message: string | null }): FileSet;
+  /** Set when the program rejected the source. */
+  onRenderFailed(
+    trx: Transaction<DB>,
+    row: ModelFile,
+    kind: DerivedKind,
+    source: Blob,
+    replacing: boolean,
+    programMessage: string,
   ): Promise<FileSet>;
 }
 

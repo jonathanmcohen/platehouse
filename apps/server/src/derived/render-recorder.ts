@@ -6,7 +6,7 @@ import { isUuid } from "../db/ids.js";
 import type { DB, ModelFile } from "../db/types.js";
 import { bossDb } from "../jobs/boss.js";
 import { QUEUE } from "../jobs/queues.js";
-import { DERIVED_MESSAGES } from "./client.js";
+import { afterSentence, DERIVED_MESSAGES } from "./client.js";
 import type { DerivedContext, Recorder } from "./context.js";
 import {
   COLUMNS_OF_KIND,
@@ -16,6 +16,7 @@ import {
   type DerivedKind,
   type DerivedStatus,
   KEPT_ON_FAILURE,
+  PREVIOUS_RENDERS,
   PREVIOUS_RENDERS_SENTENCE_OF,
   stateSet,
 } from "./kinds.js";
@@ -155,10 +156,10 @@ export function createRenderRecorder(ctx: DerivedContext) {
     trx: Transaction<DB>,
     row: Pick<ModelFile, DerivedColumn>,
     jobKind: DerivedKind,
+    kept: readonly DerivedColumn[],
     sourceId: string,
     replacing: boolean,
   ): Promise<{ columns: DerivedColumn[]; ids: string[] }> {
-    const kept = KEPT_ON_FAILURE[jobKind];
     const columns = COLUMNS_OF_KIND[jobKind].filter((c) => !kept.includes(c) && row[c] !== null);
     if (columns.length === 0) return { columns: [], ids: [] };
     const ids = columns.map((c) => row[c] as string);
@@ -207,6 +208,24 @@ export function createRenderRecorder(ctx: DerivedContext) {
         "failed",
         await keepingPrevious(trx, row, kind, DERIVED_MESSAGES.queueFailed),
       ),
+    kept: (kind) => KEPT_ON_FAILURE[kind],
+    onStored: (_kind, outcome) => stateSet(DERIVED_STATE, outcome.status, outcome.message),
+    onRenderFailed: async (trx, row, kind, source, replacing, programMessage) => {
+      // After this write the file's source is source (the rejected one), and
+      // its kept renders stay as they are.
+      const predate = await rendersPredate(trx, row, kind, source.id, replacing);
+      const lead = PREVIOUS_RENDERS[kind];
+      const message =
+        predate && lead !== null ? afterSentence(lead, programMessage) : programMessage;
+      const outcome = await settledOutcome(
+        trx,
+        row.id,
+        source.id,
+        { status: "failed", message },
+        predate ? PREVIOUS_RENDERS_SENTENCE_OF[kind] : null,
+      );
+      return stateSet(DERIVED_STATE, outcome.status, outcome.message);
+    },
   };
 
   return {
