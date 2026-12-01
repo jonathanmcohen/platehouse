@@ -19,6 +19,7 @@ import {
   type DerivedJob,
   type DerivedKind,
   type DerivedStatus,
+  type Outage,
   slicerTarget,
 } from "./kinds.js";
 
@@ -98,6 +99,23 @@ export interface Recorder {
     replacing: boolean,
     programMessage: string,
   ): Promise<FileSet>;
+  /** Whether a final failure leaves the row alone, with no write and no recompute (a render already ok for this source). */
+  alreadyOk(row: { blobId: string; derivedStatus: string | null }, source: Blob): boolean;
+  /** null: write nothing (a picture of a replacement). */
+  onFinalFailure(
+    trx: Transaction<DB>,
+    row: Pick<ModelFile, "id" | "blobId" | DerivedColumn>,
+    kind: DerivedKind,
+    source: Blob,
+    replacing: boolean,
+    message: string,
+    reason: PreviewFailureReason,
+  ): Promise<FileSet | null>;
+  outageMessage(outage: Outage, replacing: boolean): string;
+  /** Whether a TempFileError on the last attempt is recorded (picture) or rethrown (render). */
+  readonly recordsTempFailure: boolean;
+  /** After a job that found nothing to do. */
+  onStale(fileId: string, selfJobId?: string): Promise<void>;
 }
 
 export function describe(error: unknown): string {

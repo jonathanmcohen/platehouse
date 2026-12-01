@@ -46,7 +46,7 @@ export function createDerived(deps: DerivedDeps) {
   const queueing = createQueueing(ctx, pictures, renders, record);
   const check = createCheck(ctx, pictures, renders);
   const backfill = createBackfill(ctx, pictures, queueing);
-  const run = createRun(ctx, pictures, record, backfill);
+  const run = createRun(ctx, record, backfill);
 
   return {
     renderScad: queueing.renderScad,

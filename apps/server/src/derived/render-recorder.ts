@@ -16,6 +16,7 @@ import {
   type DerivedKind,
   type DerivedStatus,
   KEPT_ON_FAILURE,
+  OUTAGES,
   PREVIOUS_RENDERS,
   PREVIOUS_RENDERS_SENTENCE_OF,
   stateSet,
@@ -226,6 +227,24 @@ export function createRenderRecorder(ctx: DerivedContext) {
       );
       return stateSet(DERIVED_STATE, outcome.status, outcome.message);
     },
+    alreadyOk: (row, source) => row.blobId === source.id && row.derivedStatus === "ok",
+    onFinalFailure: async (trx, row, kind, source, _replacing, message) => {
+      // The file keeps its source and renders, so the sentence, when it
+      // applies, goes before the failure or stands alone while pending.
+      const sentence = await previousSentence(trx, row, kind);
+      const outcome = await settledOutcome(
+        trx,
+        row.id,
+        source.id,
+        { status: "failed", message: sentence === null ? message : `${sentence} ${message}` },
+        sentence,
+      );
+      return stateSet(DERIVED_STATE, outcome.status, outcome.message);
+    },
+    outageMessage: (outage, replacing) =>
+      replacing ? OUTAGES[outage].replaceMessage : OUTAGES[outage].message,
+    recordsTempFailure: false,
+    onStale: async () => {},
   };
 
   return {

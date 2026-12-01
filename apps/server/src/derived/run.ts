@@ -36,20 +36,13 @@ import {
   slicerSendOptions,
   storeRefusalOf,
 } from "./kinds.js";
-import type { PictureRecorder } from "./picture-recorder.js";
 import { meshPreviewOutputs, stlPreviewOutputs } from "./preview.js";
 import type { DerivedRecord } from "./record.js";
 import { renderScadOutputs } from "./scad.js";
 import { convertStepOutputs } from "./step.js";
 
-export function createRun(
-  ctx: DerivedContext,
-  pictures: PictureRecorder,
-  record: DerivedRecord,
-  backfill: Backfill,
-) {
+export function createRun(ctx: DerivedContext, record: DerivedRecord, backfill: Backfill) {
   const {
-    db,
     deps,
     store,
     repos,
@@ -64,8 +57,7 @@ export function createRun(
     readAll,
     newerThan,
   } = ctx;
-  const { recomputePreview } = pictures;
-  const { commitOutputs, commitRenderError, commitSlicerError } = record;
+  const { recorderFor, commitOutputs, commitRenderError, commitSlicerError } = record;
   const { nextBackfillBatch } = backfill;
 
   /** The job's slicer-down deadline in ms, or undefined when it has none (or none readable). */
@@ -173,9 +165,7 @@ export function createRun(
     // status is worked out again without it, so a job for the current
     // source that found its mesh gone never leaves 'pending' behind.
     const staleOut = async (): Promise<DerivedOutcome> => {
-      if (isPreviewKind(job.kind)) {
-        await db.transaction().execute((trx) => recomputePreview(trx, file.id, selfJobId));
-      }
+      await recorderFor(job.kind).onStale(file.id, selfJobId);
       return { status: "skipped", reason: "stale" };
     };
     if (
@@ -338,13 +328,13 @@ export function createRun(
       const outage = outageOf(error);
       if (outage !== null) {
         if (!pastDeadline(job)) return waitOut(job, attempt, outage, error);
-        const { reason, previewReason, message, replaceMessage, previewMessage } = OUTAGES[outage];
+        const { reason, previewReason } = OUTAGES[outage];
         await commitSlicerError(
           job.kind,
           file,
           source,
           replacing,
-          isPreviewKind(job.kind) ? previewMessage : replacing ? replaceMessage : message,
+          recorderFor(job.kind).outageMessage(outage, replacing),
           previewReason,
           selfJobId,
         );
@@ -400,7 +390,7 @@ export function createRun(
       // again, where it would otherwise end as a render that did not finish,
       // which is never tried again. A .scad render or a STEP conversion has
       // no backfill, so for them it goes on below as before.
-      if (error instanceof TempFileError && isPreviewKind(job.kind)) {
+      if (error instanceof TempFileError && recorderFor(job.kind).recordsTempFailure) {
         if (!last) throw error;
         await commitSlicerError(
           job.kind,

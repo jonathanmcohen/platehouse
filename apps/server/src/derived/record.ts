@@ -19,12 +19,9 @@ import {
   type DerivedJob,
   type DerivedKind,
   type DerivedStatus,
-  isPreviewKind,
   type PutOutput,
   RECORDER_OF,
-  STATUS_OF,
   Superseded,
-  stateSet,
 } from "./kinds.js";
 import type { PictureRecorder } from "./picture-recorder.js";
 import type { RenderRecorder } from "./render-recorder.js";
@@ -35,8 +32,8 @@ export function createRecord(
   renders: RenderRecorder,
 ) {
   const { db, store, deps, retry, deleteQuietly, discardStaged } = ctx;
-  const { recomputePreview, pictureFailure } = pictures;
-  const { settledOutcome, previousSentence, earlierPreviews } = renders;
+  const { recomputePreview } = pictures;
+  const { settledOutcome, earlierPreviews } = renders;
 
   /** The recorder that writes this kind's state: pictures' or renders'. */
   const recorderFor = (kind: DerivedKind): Recorder =>
@@ -377,40 +374,24 @@ export function createRecord(
         .forUpdate()
         .executeTakeFirst();
       if (row === undefined) return;
-      if (isPreviewKind(jobKind)) {
-        // A picture job records its failed attempt only for the file's own
-        // source: a replacement that is not saved changes nothing about the
-        // current source, so it never changes the picture's status (issue
-        // #389). A picture of the current source stays ok either way.
-        if (!replacing) {
-          await trx
-            .updateTable("files")
-            .set({ ...pictureFailure(source.id, reason, message), updatedAt: sql<Date>`now()` })
-            .where("id", "=", row.id)
-            .execute();
-        }
-        await recomputePreview(trx, row.id, selfJobId);
-        return;
-      }
-      if (row.blobId === source.id && row.derivedStatus === "ok") return;
-      // The file keeps its source and renders, so the sentence, when it
-      // applies, goes before the failure or stands alone while pending.
-      const sentence = await previousSentence(trx, row, jobKind);
-      const outcome = await settledOutcome(
+      const recorder = recorderFor(jobKind);
+      if (recorder.alreadyOk(row, source)) return;
+      const set = await recorder.onFinalFailure(
         trx,
-        file.id,
-        source.id,
-        { status: "failed", message: sentence === null ? message : `${sentence} ${message}` },
-        sentence,
+        row,
+        jobKind,
+        source,
+        replacing,
+        message,
+        reason,
       );
-      await trx
-        .updateTable("files")
-        .set({
-          ...stateSet(STATUS_OF[jobKind], outcome.status, outcome.message),
-          updatedAt: sql<Date>`now()`,
-        })
-        .where("id", "=", row.id)
-        .execute();
+      if (set !== null) {
+        await trx
+          .updateTable("files")
+          .set({ ...set, updatedAt: sql<Date>`now()` })
+          .where("id", "=", row.id)
+          .execute();
+      }
       await recomputePreview(trx, row.id, selfJobId);
     });
     if (replacing) await discardStaged(source.id);
