@@ -53,7 +53,6 @@ import {
   hasDerived,
   isPreviewKind,
   JOB_KIND_OF,
-  KEPT_ON_FAILURE,
   LIVE_STATES,
   NOT_DERIVABLE_MESSAGE,
   NOT_FOUND_MESSAGE,
@@ -78,6 +77,7 @@ import {
 import { PREVIEW_RETRIED, PREVIEW_SANDBOX_OFF } from "./picture.js";
 import { createPictureRecorder } from "./picture-recorder.js";
 import { meshPreviewOutputs, stlPreviewOutputs } from "./preview.js";
+import { createRenderRecorder } from "./render-recorder.js";
 import { renderScadOutputs } from "./scad.js";
 import { convertStepOutputs } from "./step.js";
 
@@ -143,6 +143,15 @@ export function createDerived(deps: DerivedDeps) {
   } = ctx;
   const pictures = createPictureRecorder(ctx);
   const { recomputePreview, pictureFailure } = pictures;
+  const renders = createRenderRecorder(ctx);
+  const {
+    lockedRenders,
+    settledOutcome,
+    rendersPredate,
+    keepingPrevious,
+    previousSentence,
+    earlierPreviews,
+  } = renders;
 
   /**
    * Marks the file failed with DERIVED_MESSAGES.queueFailed. When the
@@ -466,59 +475,6 @@ export function createDerived(deps: DerivedDeps) {
   }
 
   /**
-   * Whether a job queued for the file will render a source newer than
-   * sourceId: a replacement staged after it. Read in trx once the file row
-   * is locked, so a replaceFile that commits later sets 'pending' itself
-   * after this job's write, and one that committed earlier is seen here
-   * (replaceFile writes the staged row and its job in one transaction). The
-   * slicer queue runs one job at a time, so any other job for the file is
-   * queued, not running.
-   */
-  async function newerQueued(
-    trx: Transaction<DB>,
-    fileId: string,
-    sourceId: string,
-  ): Promise<boolean> {
-    const queued = await deps.queue.findJobs<DerivedJob>(QUEUE.slicer, {
-      data: { fileId },
-      queued: true,
-      db: bossDb(trx),
-    });
-    const others = queued
-      .map((j) => j.data?.sourceBlobId)
-      .filter((id): id is string => typeof id === "string" && id !== sourceId && isUuid(id));
-    if (others.length === 0) return false;
-    const { rows } = await sql<{ newer: boolean }>`
-      select exists (
-        select 1 from blobs s, blobs mine
-         where mine.id = ${sourceId}
-           and s.id in (${sql.join(others)})
-           and s.kind = 'source' and s.state = 'stored'
-           and s.created_at > mine.created_at
-      ) as newer
-    `.execute(trx);
-    return rows[0]?.newer ?? false;
-  }
-
-  /**
-   * outcome, or 'pending' while a newer replacement is queued, with
-   * pendingMessage: PREVIOUS_RENDERS_SENTENCE when the renders the file
-   * shows after this write are from an earlier source than its own, else
-   * null (issue #146).
-   */
-  async function settledOutcome(
-    trx: Transaction<DB>,
-    fileId: string,
-    sourceId: string,
-    outcome: { status: DerivedStatus; message: string | null },
-    pendingMessage: string | null,
-  ): Promise<{ status: DerivedStatus; message: string | null }> {
-    return (await newerQueued(trx, fileId, sourceId))
-      ? { status: "pending", message: pendingMessage }
-      : outcome;
-  }
-
-  /**
    * Points the file at a replacement source (when replacing) and at new
    * derived blobs for the job kind, deletes the rows of the blobs that
    * replaces, and returns their keys for deleting after the commit. Each new
@@ -672,119 +628,6 @@ export function createDerived(deps: DerivedDeps) {
       throw error;
     }
     await deleteQuietly(oldKeys);
-  }
-
-  /**
-   * Whether any of the job kind's derived blobs that row points at are
-   * renders of a source earlier than sourceId. When replacing, every render
-   * still attached is: a render of the staged source can only be attached
-   * by the swap that makes it the file's source, so none can exist yet.
-   * Otherwise each render row carries its own source's created_at (swapIn
-   * stamps it), and one older than sourceId's row is from an earlier source.
-   * The time a render row was written says nothing here: a render of an old
-   * source can commit after a replacement was staged.
-   */
-  async function rendersPredate(
-    trx: Transaction<DB>,
-    row: Pick<ModelFile, DerivedColumn>,
-    jobKind: DerivedKind,
-    sourceId: string,
-    replacing: boolean,
-  ): Promise<boolean> {
-    // Only the renders a failure keeps can be older than the source: a
-    // preview of an earlier source is deleted when its render fails.
-    const ids = KEPT_ON_FAILURE[jobKind]
-      .map((c) => row[c])
-      .filter((id): id is string => id !== null);
-    if (ids.length === 0) return false;
-    if (replacing) return true;
-    const { rows } = await sql<{ older: boolean }>`
-      select exists (
-        select 1 from blobs d, blobs s
-         where s.id = ${sourceId}
-           and d.id in (${sql.join(ids)})
-           and d.created_at < s.created_at
-      ) as older
-    `.execute(trx);
-    return rows[0]?.older ?? false;
-  }
-
-  /**
-   * message, after PREVIOUS_RENDERS_SENTENCE when any of the job kind's
-   * renders the row points at are from a source earlier than the file's own
-   * (row.blobId), so a later failure does not drop what the file shows
-   * (issue #104). Read in trx with the file row locked.
-   */
-  async function keepingPrevious(
-    trx: Transaction<DB>,
-    row: Pick<ModelFile, "blobId" | DerivedColumn>,
-    jobKind: DerivedKind,
-    message: string,
-  ): Promise<string> {
-    const sentence = await previousSentence(trx, row, jobKind);
-    return sentence === null ? message : `${sentence} ${message}`;
-  }
-
-  /**
-   * PREVIOUS_RENDERS_SENTENCE when any of the job kind's renders the row
-   * points at are from a source earlier than the file's own (row.blobId),
-   * else null. It is the message a pending file carries (issue #146): while
-   * a job is queued or running the file still shows those renders, so the
-   * sentence stays until the job settles, instead of the message being
-   * cleared. Read in trx with the file row locked.
-   */
-  async function previousSentence(
-    trx: Transaction<DB>,
-    row: Pick<ModelFile, "blobId" | DerivedColumn>,
-    jobKind: DerivedKind,
-  ): Promise<string | null> {
-    return (await rendersPredate(trx, row, jobKind, row.blobId, false))
-      ? PREVIOUS_RENDERS_SENTENCE_OF[jobKind]
-      : null;
-  }
-
-  /**
-   * The ids of the job kind's preview pictures (the columns a failure does
-   * not keep) that row points at and that are of an earlier source than
-   * sourceId: every one when replacing, else those whose row is older than
-   * the source's (swapIn stamps a render row with its source's created_at).
-   */
-  async function earlierPreviews(
-    trx: Transaction<DB>,
-    row: Pick<ModelFile, DerivedColumn>,
-    jobKind: DerivedKind,
-    sourceId: string,
-    replacing: boolean,
-  ): Promise<{ columns: DerivedColumn[]; ids: string[] }> {
-    const kept = KEPT_ON_FAILURE[jobKind];
-    const columns = COLUMNS_OF_KIND[jobKind].filter((c) => !kept.includes(c) && row[c] !== null);
-    if (columns.length === 0) return { columns: [], ids: [] };
-    const ids = columns.map((c) => row[c] as string);
-    if (replacing) return { columns, ids };
-    const { rows } = await sql<{ id: string }>`
-      select d.id from blobs d, blobs s
-       where s.id = ${sourceId}
-         and d.id in (${sql.join(ids)})
-         and d.created_at < s.created_at
-    `.execute(trx);
-    const older = new Set(rows.map((r) => r.id));
-    return {
-      columns: columns.filter((c) => older.has(row[c] as string)),
-      ids: ids.filter((id) => older.has(id)),
-    };
-  }
-
-  /** The file row's source and render columns, locked for the pending write that follows. */
-  async function lockedRenders(
-    trx: Transaction<DB>,
-    fileId: string,
-  ): Promise<Pick<ModelFile, "blobId" | DerivedColumn> | undefined> {
-    return trx
-      .selectFrom("files")
-      .select(["blobId", "renderStlBlobId", "renderPngBlobId", "meshBlobId"])
-      .where("id", "=", fileId)
-      .forUpdate()
-      .executeTakeFirst();
   }
 
   /**
