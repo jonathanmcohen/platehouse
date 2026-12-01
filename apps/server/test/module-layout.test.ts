@@ -38,6 +38,7 @@ const SRC = fileURLToPath(new URL("../src/", import.meta.url));
 /** The modules src/derived/ holds. */
 const DERIVED_MODULES = [
   "client.ts",
+  "context.ts",
   "derived.ts",
   "kinds.ts",
   "mesh.ts",
