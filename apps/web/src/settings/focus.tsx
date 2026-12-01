@@ -8,7 +8,63 @@
 // row, else the previous row, else the list's fallback (a status line that
 // says what happened, or the control that adds a row). A .tsx module like
 // api.tsx: useRowFocus is a React hook.
+//
+// Every dialog keeps Tab inside it with wrapTab: Tab past its last control
+// goes to the first, Shift+Tab before the first goes to the last.
+// A control inside a hidden or inert element cannot take focus, so it is
+// never a stop (the upload dialog's hidden file input, say).
 import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+
+const FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * The panel's first control, in document order: where a dialog puts focus
+ * when it opens. It does not skip hidden or inert controls, on purpose, so
+ * Dialog's first focus stays as it was.
+ */
+export function firstFocusable(panel: HTMLElement | null): HTMLElement | null {
+  return panel?.querySelector<HTMLElement>(FOCUSABLE) ?? null;
+}
+
+/**
+ * A dialog panel's keydown for Tab: Tab when no control comes after the
+ * focused element, in document order, goes to the first control, and
+ * Shift+Tab when none comes before it goes to the last. So it wraps from the
+ * last and first controls, from the panel itself (focused when it has
+ * nothing focusable, or after a click on its text), and from an element that
+ * takes focus but is not a stop (an upload row's status, focused after
+ * Import anyway). Any other key is left alone. A panel with no control keeps
+ * focus where it is.
+ */
+export function wrapTab(
+  event: { key: string; shiftKey: boolean; preventDefault(): void },
+  panel: HTMLElement | null,
+): void {
+  if (event.key !== "Tab") return;
+  const items = [...(panel?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter(
+    (el) => el.closest("[hidden], [inert]") === null,
+  );
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (first === undefined || last === undefined) {
+    event.preventDefault();
+    return;
+  }
+  const at = document.activeElement;
+  if (at === null) return;
+  const before = (el: Element) =>
+    (at.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
+  const after = (el: Element) =>
+    (at.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  if (event.shiftKey && !items.some(before)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && !items.some(after)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 
 /**
  * Focuses the first candidate that is still on the page and can take focus,

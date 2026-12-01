@@ -58,7 +58,9 @@
 // - The whole page is a drop zone: files dropped on it go to onFiles, which
 //   opens the upload dialog. refreshKey reloads the grid (after an upload).
 // - Loading, an empty library, no results and a failed load each say so in
-//   words, and a failed load can be tried again.
+//   words, and a failed load can be tried again. A quiet reload (after an
+//   upload or a bulk action) that fails keeps the cards shown and says so
+//   above them, with Try again, so keyboard focus on a card is not lost (#487).
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useI18n } from "../i18n/I18n";
@@ -221,6 +223,19 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
   /** Bumped after a bulk action, which can change which tags live models carry. */
   const [tagsKey, setTagsKey] = useState(0);
   const [attempt, setAttempt] = useState(0);
+  /**
+   * A quiet reload over the cards failed: the cards stay and a notice says so.
+   * Cleared by any good answer and by the start of a load that is not quiet.
+   * n counts the failures in a row: the notice's sentence is keyed by it, so
+   * it is drawn anew and its alert speaks again when a Try again fails too.
+   */
+  const [refreshFailed, setRefreshFailed] = useState<{ signedOut: boolean; n: number } | null>(
+    null,
+  );
+  /** Bumped by the notice's Try again: a quiet reload, so it is not part of `asked`. */
+  const [quietAttempt, setQuietAttempt] = useState(0);
+  /** The notice's Try again was clicked: once the notice goes, focus is owed to the count. */
+  const retriedNotice = useRef(false);
   /** Bumped after a bulk action: the grid reloads in place, keeping the cards shown. */
   const [changedKey, setChangedKey] = useState(0);
   /** What the shown grid was asked for, so a reload for the same thing is told apart. */
@@ -536,7 +551,7 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
   // The grid, again whenever the search, a filter, the page, View all, a
   // refresh or a retry changes, and in place after a bulk action (changedKey):
   // a reload of what is shown keeps the cards until the new answer is in.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey, attempt and changedKey only trigger a reload.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey, attempt, quietAttempt and changedKey only trigger a reload.
   useEffect(() => {
     const controller = new AbortController();
     loading.current = controller;
@@ -553,8 +568,10 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
     // A background reload is not a navigation: no earlier click's focus is owed to it.
     if (quiet) focusCount.current = false;
     loadedFor.current = asked;
-    if (!quiet) setLoad({ state: "loading" });
-    else {
+    if (!quiet) {
+      setLoad({ state: "loading" });
+      setRefreshFailed(null);
+    } else {
       // The shown cards stay, but not an earlier View all failure: its Try
       // again would start a second loader from the old cards beside this one.
       setLoad((shown) =>
@@ -572,6 +589,7 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
           restFailed: false,
           changed: changedKey,
         };
+        setRefreshFailed(null);
         if (ready.nextChunk === null) setLoad(ready);
         else {
           if (!quietOverCards) setLoad(ready);
@@ -589,13 +607,14 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || mine !== generation.current) return;
-        setLoad({
-          state: "failed",
-          signedOut: error instanceof AppApiError && error.status === 401,
-        });
+        const signedOut = error instanceof AppApiError && error.status === 401;
+        // Over cards, the cards stay and the notice says so: replacing them with
+        // the failed block would drop keyboard focus from a card to the page.
+        if (quietOverCards) setRefreshFailed((was) => ({ signedOut, n: (was?.n ?? 0) + 1 }));
+        else setLoad({ state: "failed", signedOut });
       });
     return () => controller.abort();
-  }, [query, page, viewAll, loadRest, refreshKey, attempt, changedKey]);
+  }, [query, page, viewAll, loadRest, refreshKey, attempt, quietAttempt, changedKey]);
 
   // The library's tags, again on a refresh or after a bulk action (tagsKey),
   // since adding, removing or trashing changes which tags live models carry:
@@ -631,6 +650,15 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
     focusCount.current = false;
     if (load.state === "ready") count.current?.focus();
   }, [load]);
+
+  // The notice's Try again goes with the notice once a good answer is in. If
+  // focus was on it, focus would fall to the page (#470), so the count takes it.
+  useEffect(() => {
+    if (refreshFailed !== null || !retriedNotice.current) return;
+    retriedNotice.current = false;
+    const at = document.activeElement;
+    if (at === null || at === document.body) count.current?.focus();
+  }, [refreshFailed]);
 
   /** A link that reloads the grid in this tab: focus goes to the count once it is in. */
   function keepFocusOnCount(event: MouseEvent<HTMLAnchorElement>) {
@@ -820,6 +848,27 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
         ) : null}
         {capNote === null ? null : <p className="studio-muted">{capNote}</p>}
       </div>
+      {refreshFailed === null ? null : (
+        <div role="alert" className="studio-alert studio-alert-alert">
+          {refreshFailed.signedOut ? (
+            <p>{t("common.signedOut")}</p>
+          ) : (
+            <>
+              <p key={refreshFailed.n}>{t("library.refreshFailed")}</p>
+              <button
+                type="button"
+                className="studio-button"
+                onClick={() => {
+                  retriedNotice.current = true;
+                  setQuietAttempt((n) => n + 1);
+                }}
+              >
+                {t("common.tryAgain")}
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {ready !== null && ready.models.length > 0 ? (
         <>
           <div className="ph-library-bar">

@@ -3,7 +3,10 @@
 // the body, gets the inert attribute: Tab, a screen reader's reading keys and
 // a click cannot reach it, wherever focus has been (the address bar, say).
 // An element added beside the dialog or an ancestor while it is open (a route
-// change, a conditional alert) is made inert too, and let go with the rest.
+// change, a conditional alert) is made inert too, and let go with the rest. An
+// element held inert is kept only while it is in place, and let go when it is
+// removed. One that is moved (taken out and put back in one batch, as React's
+// keyed reorder does) is held again where it lands.
 //
 // A live region (role status or alert, or aria-live) with nothing focusable
 // inside it is left alone: it has to stay readable, so that a result that
@@ -38,15 +41,20 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, active: bool
     if (!active || start === null) return;
     const mine: Element[] = [];
     const observers: MutationObserver[] = [];
+    const watched = new Map<Element, MutationObserver>();
+    /** The parents along the path from the dialog up to the body. */
+    const pathParents = new Set<Element>();
 
     // A quiet region is watched: if a control appears inside it (a failed
     // reload's Try again), it goes inert from then on and gives up announcing.
+    // A region is watched by one observer, however often it is moved.
     function watchRegion(region: Element) {
+      if (watched.has(region)) return;
       const observer = new MutationObserver(() => {
         if (!isQuietLiveRegion(region) && !mine.includes(region)) isolate(region);
       });
       observer.observe(region, { childList: true, subtree: true, attributes: true });
-      observers.push(observer);
+      watched.set(region, observer);
     }
 
     function isolate(element: Element) {
@@ -65,13 +73,55 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, active: bool
       }
     }
 
+    // Takes off this dialog's hold. The last hold to go takes off inert.
+    function release(element: Element) {
+      const count = (holds.get(element) ?? 1) - 1;
+      if (count > 0) {
+        holds.set(element, count);
+      } else {
+        holds.delete(element);
+        element.removeAttribute("inert");
+      }
+    }
+
+    // An element taken out from beside the path is let go: once out of the
+    // page it is nothing this dialog has to keep out of reach, and holding it
+    // would leave it inert wherever it is put next.
+    function forget(element: Element) {
+      // Callbacks run after the whole batch, so this is where it ended up. One
+      // that is still beside the path was moved, not taken out, and stays held.
+      // Judging by where it is, not by which record or observer came first,
+      // keeps a move between two levels of the path held: the inner parent's
+      // observer, made first, sees the addition before the outer one sees the
+      // removal.
+      const parent = element.parentElement;
+      if (parent !== null && pathParents.has(parent)) return;
+      const index = mine.indexOf(element);
+      if (index !== -1) {
+        mine.splice(index, 1);
+        release(element);
+      }
+      const observer = watched.get(element);
+      if (observer !== undefined) {
+        observer.disconnect();
+        watched.delete(element);
+      }
+    }
+
     let node: Element = start;
     while (node !== document.body && node.parentElement !== null) {
       const parent: Element = node.parentElement;
       const onPath = node;
+      pathParents.add(parent);
       for (const sibling of parent.children) if (sibling !== onPath) isolate(sibling);
       const observer = new MutationObserver((records) => {
+        // Records are handled in order, and in each one removals before
+        // additions. A move is not a release whatever the order: forget skips
+        // an element that still sits beside the path.
         for (const record of records) {
+          for (const removed of record.removedNodes) {
+            if (removed instanceof Element) forget(removed);
+          }
           for (const added of record.addedNodes) {
             if (added instanceof Element && added !== onPath && !mine.includes(added)) {
               isolate(added);
@@ -89,15 +139,8 @@ export function useInertOutside(ref: RefObject<HTMLElement | null>, active: bool
     }
     return () => {
       for (const observer of observers) observer.disconnect();
-      for (const element of mine) {
-        const count = (holds.get(element) ?? 1) - 1;
-        if (count > 0) {
-          holds.set(element, count);
-        } else {
-          holds.delete(element);
-          element.removeAttribute("inert");
-        }
-      }
+      for (const observer of watched.values()) observer.disconnect();
+      for (const element of mine) release(element);
     };
   }, [ref, active]);
 }

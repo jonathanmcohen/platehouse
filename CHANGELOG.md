@@ -25,6 +25,8 @@ All notable changes to Platehouse are recorded here. The format follows
 - When the slicer's sandbox is off because of the kernel, Activity now says which cause it is: a kernel older than Linux 6.12, Landlock turned off in the kernel or blocked by the container runtime, or a 6.12 kernel without the 2025 Landlock fix. Pictures, renders and estimates turned off for this reason now say the kernel does not offer the sandbox they need, and point to Activity ([#498](https://github.com/jonathanmcohen/platehouse/issues/498)).
 - The slicer image moves to OrcaSlicer 2.5.3, which places a plate laid out for a bigger printer on your bed itself and no longer leaves out objects that sat off the bed ([#520](https://github.com/jonathanmcohen/platehouse/issues/520)).
 - A crafted .3mf plate now stops sooner when opened in 3D, so it holds up other 3D views for a few seconds instead of up to half a minute. Real projects, including big multi-plate ones, are not affected ([#504](https://github.com/jonathanmcohen/platehouse/issues/504)).
+- The upload dialog now keeps Tab and Shift+Tab inside it, like the other dialogs ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- More tags no longer announces "expanded" or "collapsed"; its label already says which ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 
 ### Fixed
 
@@ -45,6 +47,12 @@ All notable changes to Platehouse are recorded here. The format follows
 - The MakerWorld description upgrade stops with time to spare when a lock renewal fails and the next one hangs, instead of only once the lock has run out ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 - When an import stops because the Manyfold token cannot be renewed, the report now lists the files already uploaded for the model it stopped on ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
 - A .3mf plate's 3D view now finds model parts whose names use non-ASCII characters, percent-encoding or different letter case, as written by tools other than Bambu Studio ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- A page that fails to show now says so, with Reload and a link to the library, instead of leaving a blank window. The sidebar and any uploads in progress keep working, and choosing another page recovers ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- The upload summary is now announced for files that resumed by themselves after the connection came back ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- If the library cannot be refreshed after an upload or a bulk action, the cards stay on screen with a message and Try again, so keyboard focus is not lost ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- Empty trash's confirmation says "on every page" only when the trash has more than one page ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- In the trash, a page change that fails now puts focus on the error, and a page past the end no longer flashes "Loading the trash." ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- French and Spanish: the queued-estimate message reads "pour le plateau 2" and "para la placa 2" ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 
 ### Security
 

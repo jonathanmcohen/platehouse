@@ -17,10 +17,11 @@
 // not shown.
 //
 // It is a themed dialog in the page (role dialog, aria-modal), never a
-// native browser dialog: focus moves into it when it opens, the page behind
-// it is inert (useInertOutside) so Tab and a screen reader stay inside it,
-// Escape closes it (handled on the document, as focus can sit on the body),
-// and focus goes back where it was. Pressing the backdrop keeps focus in the
+// native browser dialog: focus moves into it when it opens, Tab and
+// Shift+Tab wrap inside the panel, the page behind it is inert
+// (useInertOutside) so a screen reader stays inside it, Escape closes it
+// (handled on the document, as focus can sit on the body), and focus goes
+// back where it was. Pressing the backdrop keeps focus in the
 // dialog. Closing while files are still sending only hides it: the uploads go on, and every row
 // still sending, failed or not yet sent is there when it is opened again (a
 // row that went in is cleared when its round ends while hidden). Files that
@@ -69,6 +70,7 @@ import {
 import { Link, useInRouterContext } from "react-router";
 import { ENGLISH_I18N, type I18n, useI18n } from "../i18n/I18n";
 import "../settings/organise.css";
+import { wrapTab } from "../settings/focus";
 import { useInertOutside } from "../settings/useInertOutside";
 import "./upload.css";
 import { droppedFiles } from "./dropped";
@@ -264,19 +266,14 @@ export function UploadDialog({
   /** Whether the dialog is open, for a round that finishes while it is hidden. */
   const isOpen = useRef(open);
   isOpen.current = open;
-  /** The rows sent since the last summary, by key. */
-  const sentKeys = useRef(new Set<string>());
   /** The finished batch's outcome, waiting for the effect that says it. */
   const summaryDue = useRef<UploadItem[] | null>(null);
   const upload = useTusUpload({
     ...(start === undefined ? {} : { start }),
     ...(fetchResult === undefined ? {} : { fetchResult }),
     ...(resultDelayMs === undefined ? {} : { resultDelayMs }),
-    onFinished: (finished) => {
-      if (isOpen.current) {
-        summaryDue.current = finished.filter((i) => sentKeys.current.has(i.key));
-      }
-      sentKeys.current.clear();
+    onFinished: (round) => {
+      if (isOpen.current) summaryDue.current = round;
       // Hidden while it was sending: the user has closed it, so the batch
       // ends here, as close() would have ended it. Only the rows that went
       // in are cleared: a failed row keeps its reason and an unsent row
@@ -347,8 +344,8 @@ export function UploadDialog({
 
   // Escape, on the document while the dialog is open: a click on the page
   // text or the backdrop can leave focus on the body, outside the dialog,
-  // and Escape must still close it. Tab needs no trap here, the page behind
-  // is inert.
+  // and Escape must still close it. Tab and Shift+Tab wrap inside the panel,
+  // as in every dialog, and the page behind is also inert.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -389,7 +386,6 @@ export function UploadDialog({
 
   function send() {
     if (ready === 0) return;
-    for (const item of items) if (item.status === "ready") sentKeys.current.add(item.key);
     if (modelId === undefined && combine && batch.current === null) batch.current = newBatchId();
     const target: UploadTarget =
       modelId !== undefined
@@ -437,6 +433,7 @@ export function UploadDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
+        onKeyDown={(event) => wrapTab(event, dialog.current)}
       >
         <h2 id={titleId}>{t("upload.title")}</h2>
         <p className="studio-muted">
@@ -494,7 +491,7 @@ export function UploadDialog({
                       className="studio-button"
                       aria-label={t("upload.importAnywayFile", { name: item.file.name })}
                       onClick={(event) => {
-                        if (upload.importAnyway(item.key)) sentKeys.current.add(item.key);
+                        upload.importAnyway(item.key);
                         focusRowStatus(event.currentTarget);
                       }}
                     >
@@ -509,7 +506,7 @@ export function UploadDialog({
                       className="studio-button"
                       aria-label={t("upload.retryFile", { name: item.file.name })}
                       onClick={(event) => {
-                        if (upload.retry(item.key)) sentKeys.current.add(item.key);
+                        upload.retry(item.key);
                         focusRowStatus(event.currentTarget);
                       }}
                     >

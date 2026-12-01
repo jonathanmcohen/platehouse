@@ -644,7 +644,7 @@ describe("the tag chips show the top 30", () => {
   const chipTexts = () =>
     [...container.querySelectorAll("a.studio-chip")].map((a) => a.textContent);
   const moreButton = () =>
-    [...container.querySelectorAll("button")].find((b) => b.getAttribute("aria-expanded") !== null);
+    container.querySelector<HTMLButtonElement>("button.studio-chip") ?? undefined;
 
   test("shows 30 tags and More tags (N) for a big list", async () => {
     expect(TAG_CHIPS_SHOWN).toBe(30);
@@ -656,7 +656,7 @@ describe("the tag chips show the top 30", () => {
     expect(chipTexts()).toHaveLength(31);
     expect(chipTexts()[30]).toBe("Tag 30");
     expect(moreButton()?.textContent).toBe("More tags (10)");
-    expect(moreButton()?.getAttribute("aria-expanded")).toBe("false");
+    expect(moreButton()?.hasAttribute("aria-expanded")).toBe(false);
   });
 
   test("a list of 30 or fewer has no More tags button", async () => {
@@ -680,11 +680,13 @@ describe("the tag chips show the top 30", () => {
     await act(async () => button?.click());
     expect(chipTexts()).toHaveLength(41);
     expect(moreButton()?.textContent).toBe("Fewer tags");
-    expect(moreButton()?.getAttribute("aria-expanded")).toBe("true");
+    expect(moreButton()?.hasAttribute("aria-expanded")).toBe(false);
     expect(document.activeElement).toBe(moreButton());
     await act(async () => moreButton()?.click());
     expect(chipTexts()).toHaveLength(31);
     expect(moreButton()?.textContent).toBe("More tags (10)");
+    expect(moreButton()?.hasAttribute("aria-expanded")).toBe(false);
+    expect(document.activeElement).toBe(moreButton());
   });
 
   test("an active tag beyond the first 30 is shown", async () => {
