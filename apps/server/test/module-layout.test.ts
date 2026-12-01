@@ -5,7 +5,7 @@
 // the app imports. These are characterisation tests: they pass on the code
 // as it stands, and keep passing while the entries are split into modules.
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, expectTypeOf, test } from "vitest";
 import type {
@@ -39,6 +39,7 @@ const SRC = fileURLToPath(new URL("../src/", import.meta.url));
 const DERIVED_MODULES = [
   "client.ts",
   "derived.ts",
+  "kinds.ts",
   "mesh.ts",
   "picture.ts",
   "preview.ts",
@@ -61,6 +62,23 @@ function sources(dir: string): string[] {
 function specifiers(file: string): string[] {
   const text = readFileSync(file, "utf8");
   return [...text.matchAll(/\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1] ?? "");
+}
+
+/** Every file under src/ that a file reaches through relative imports, itself left out. */
+function reachable(start: string): string[] {
+  const seen = new Set<string>();
+  const queue = [start];
+  for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+    for (const specifier of specifiers(file)) {
+      if (!specifier.startsWith(".")) continue;
+      const target = join(dirname(file), specifier.replace(/\.js$/, ".ts"));
+      if (target !== start && !seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return [...seen];
 }
 
 /** Each file under src/<dir>/ mapped to the files of the folder it imports as ./x.js. */
@@ -130,6 +148,13 @@ describe("the layout of the render code and the inbox watcher", () => {
 
   test("src/derived/ holds exactly its modules", () => {
     expect(sources("derived")).toEqual(DERIVED_MODULES);
+  });
+
+  test("the derived and job queue modules no longer import each other", () => {
+    const queues = specifiers(join(SRC, "jobs/queues.ts"));
+    expect(queues).toContain("../derived/kinds.js");
+    expect(queues).not.toContain("../derived/derived.js");
+    expect(reachable(join(SRC, "derived/kinds.ts"))).not.toContain(join(SRC, "jobs/queues.ts"));
   });
 });
 
