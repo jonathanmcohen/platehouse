@@ -227,7 +227,11 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
    * A quiet reload over the cards failed: the cards stay and a notice says so.
    * Cleared by any good answer and by the start of a load that is not quiet.
    */
-  const [refreshFailed, setRefreshFailed] = useState<{ signedOut: boolean } | null>(null);
+  // n counts the failures in a row, so the notice's sentence is drawn anew
+  // each time and its alert speaks again when a Try again fails too.
+  const [refreshFailed, setRefreshFailed] = useState<{ signedOut: boolean; n: number } | null>(
+    null,
+  );
   /** Bumped by the notice's Try again: a quiet reload, so it is not part of `asked`. */
   const [quietAttempt, setQuietAttempt] = useState(0);
   /** The notice's Try again was clicked: once the notice goes, focus is owed to the count. */
@@ -606,7 +610,7 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
         const signedOut = error instanceof AppApiError && error.status === 401;
         // Over cards, the cards stay and the notice says so: replacing them with
         // the failed block would drop keyboard focus from a card to the page.
-        if (quietOverCards) setRefreshFailed({ signedOut });
+        if (quietOverCards) setRefreshFailed((was) => ({ signedOut, n: (was?.n ?? 0) + 1 }));
         else setLoad({ state: "failed", signedOut });
       });
     return () => controller.abort();
@@ -850,7 +854,7 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
             <p>{t("common.signedOut")}</p>
           ) : (
             <>
-              <p>{t("library.refreshFailed")}</p>
+              <p key={refreshFailed.n}>{t("library.refreshFailed")}</p>
               <button
                 type="button"
                 className="studio-button"

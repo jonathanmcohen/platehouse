@@ -746,6 +746,29 @@ describe("reloads keep focus and place", () => {
     expect(document.activeElement?.id).toBe("ph-library-count");
   });
 
+  test("a Try again on the notice that fails again says the notice again", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const before = container.querySelector('[role="alert"] p');
+    expect(before?.textContent).toMatch(/refreshed/i);
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toMatch(/try again/i);
+
+    const asked = libraryQueries().length;
+    retry?.focus();
+    await click(retry);
+
+    expect(libraryQueries().length).toBe(asked + 1);
+    const after = container.querySelector('[role="alert"] p');
+    expect(after).not.toBe(before);
+    expect(after?.textContent).toBe(before?.textContent);
+    expect(document.activeElement).toBe(retry);
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  });
+
   test("a 401 on a quiet reload keeps the cards and says signed out, with no Try again", async () => {
     stubServer(cards(10));
     await render(at(0));
