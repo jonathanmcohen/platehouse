@@ -75,7 +75,8 @@ import {
   TOO_LARGE,
   WRONG_TYPE_MESSAGE,
 } from "./kinds.js";
-import { PREVIEW_RETRIED, PREVIEW_SANDBOX_OFF, previewState } from "./picture.js";
+import { PREVIEW_RETRIED, PREVIEW_SANDBOX_OFF } from "./picture.js";
+import { createPictureRecorder } from "./picture-recorder.js";
 import { meshPreviewOutputs, stlPreviewOutputs } from "./preview.js";
 import { renderScadOutputs } from "./scad.js";
 import { convertStepOutputs } from "./step.js";
@@ -140,6 +141,8 @@ export function createDerived(deps: DerivedDeps) {
     lockModel,
     newerThan,
   } = ctx;
+  const pictures = createPictureRecorder(ctx);
+  const { recomputePreview, pictureFailure } = pictures;
 
   /**
    * Marks the file failed with DERIVED_MESSAGES.queueFailed. When the
@@ -768,82 +771,6 @@ export function createDerived(deps: DerivedDeps) {
     return {
       columns: columns.filter((c) => older.has(row[c] as string)),
       ids: ids.filter((id) => older.has(id)),
-    };
-  }
-
-  /**
-   * Stores the picture's status and message as previewState works them out
-   * from the stored facts (issue #389): the file's source, the source its
-   * stored picture was made from (counted only while render_png_blob_id
-   * names a stored render_png blob of the same model), whether a picture
-   * job for the current source is queued or running, and the newest failed
-   * attempt. Every transaction that changes one of those facts calls this
-   * before it commits, so the stored status is never a guess. selfJobId is
-   * the job whose own transaction this is: pg-boss still holds it active
-   * until the handler returns, but it is finishing, so it does not count as
-   * live. Read and written with the file row locked.
-   */
-  async function recomputePreview(
-    trx: Transaction<DB>,
-    fileId: string,
-    selfJobId?: string,
-  ): Promise<void> {
-    const row = await trx
-      .selectFrom("files")
-      .select([
-        "id",
-        "modelId",
-        "kind",
-        "blobId",
-        "renderPngBlobId",
-        "previewSourceBlobId",
-        "previewFailureSourceBlobId",
-        "previewFailureMessage",
-      ])
-      .where("id", "=", fileId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (row === undefined) return;
-    let pictureSourceBlobId: string | null = null;
-    if (row.renderPngBlobId !== null && row.previewSourceBlobId !== null) {
-      const png = await trx
-        .selectFrom("blobs")
-        .select("id")
-        .where("id", "=", row.renderPngBlobId)
-        .where("modelId", "=", row.modelId)
-        .where("kind", "=", "render_png")
-        .where("state", "=", "stored")
-        .executeTakeFirst();
-      if (png !== undefined) pictureSourceBlobId = row.previewSourceBlobId;
-    }
-    const previewJobLive = (await jobsOfFile(trx, row.id)).some(
-      (j) =>
-        j.id !== selfJobId &&
-        LIVE_STATES.has(j.state) &&
-        isPreviewKind(j.data?.kind) &&
-        j.data?.sourceBlobId === row.blobId,
-    );
-    const state = previewState({
-      kind: row.kind,
-      sourceBlobId: row.blobId,
-      pictureSourceBlobId,
-      previewJobLive,
-      failureSourceBlobId: row.previewFailureSourceBlobId,
-      failureMessage: row.previewFailureMessage,
-    });
-    await trx
-      .updateTable("files")
-      .set({ previewStatus: state.status, previewMessage: state.message })
-      .where("id", "=", row.id)
-      .execute();
-  }
-
-  /** The set() that records a failed picture attempt for a source (a fact; issue #389). */
-  function pictureFailure(sourceBlobId: string, reason: PreviewFailureReason, message: string) {
-    return {
-      previewFailureSourceBlobId: sourceBlobId,
-      previewFailureReason: reason,
-      previewFailureMessage: message,
     };
   }
 

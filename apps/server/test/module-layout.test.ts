@@ -42,6 +42,7 @@ const DERIVED_MODULES = [
   "derived.ts",
   "kinds.ts",
   "mesh.ts",
+  "picture-recorder.ts",
   "picture.ts",
   "preview.ts",
   "scad.ts",
