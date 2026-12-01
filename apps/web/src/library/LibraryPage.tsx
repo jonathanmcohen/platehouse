@@ -226,9 +226,9 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
   /**
    * A quiet reload over the cards failed: the cards stay and a notice says so.
    * Cleared by any good answer and by the start of a load that is not quiet.
+   * n counts the failures in a row: the notice's sentence is keyed by it, so
+   * it is drawn anew and its alert speaks again when a Try again fails too.
    */
-  // n counts the failures in a row, so the notice's sentence is drawn anew
-  // each time and its alert speaks again when a Try again fails too.
   const [refreshFailed, setRefreshFailed] = useState<{ signedOut: boolean; n: number } | null>(
     null,
   );
