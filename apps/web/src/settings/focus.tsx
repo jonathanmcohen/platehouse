@@ -9,8 +9,8 @@
 // says what happened, or the control that adds a row). A .tsx module like
 // api.tsx: useRowFocus is a React hook.
 //
-// Every dialog keeps Tab inside it with wrapTab: Tab on its last control goes
-// to the first, Shift+Tab on the first (or on the panel itself) to the last.
+// Every dialog keeps Tab inside it with wrapTab: Tab past its last control
+// goes to the first, Shift+Tab before the first goes to the last.
 // A control inside a hidden or inert element cannot take focus, so it is
 // never a stop (the upload dialog's hidden file input, say).
 import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
@@ -28,11 +28,14 @@ export function firstFocusable(panel: HTMLElement | null): HTMLElement | null {
 }
 
 /**
- * A dialog panel's keydown for Tab: Tab on the last control goes to the
- * first, and Shift+Tab on the first, or on the panel itself (focused when it
- * has nothing focusable, or after a click on its text), goes to the last.
- * Any other key is left alone. A panel with no control keeps focus where it
- * is.
+ * A dialog panel's keydown for Tab: Tab when no control comes after the
+ * focused element, in document order, goes to the first control, and
+ * Shift+Tab when none comes before it goes to the last. So it wraps from the
+ * last and first controls, from the panel itself (focused when it has
+ * nothing focusable, or after a click on its text), and from an element that
+ * takes focus but is not a stop (an upload row's status, focused after
+ * Import anyway). Any other key is left alone. A panel with no control keeps
+ * focus where it is.
  */
 export function wrapTab(
   event: { key: string; shiftKey: boolean; preventDefault(): void },
@@ -48,11 +51,16 @@ export function wrapTab(
     event.preventDefault();
     return;
   }
-  const active = document.activeElement;
-  if (event.shiftKey && (active === first || active === panel)) {
+  const at = document.activeElement;
+  if (at === null) return;
+  const before = (el: Element) =>
+    (at.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
+  const after = (el: Element) =>
+    (at.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  if (event.shiftKey && !items.some(before)) {
     event.preventDefault();
     last.focus();
-  } else if (!event.shiftKey && active === last) {
+  } else if (!event.shiftKey && !items.some(after)) {
     event.preventDefault();
     first.focus();
   }

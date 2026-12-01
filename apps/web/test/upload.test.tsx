@@ -1512,4 +1512,51 @@ describe("Tab stays inside the upload dialog", () => {
     expect(tab.defaultPrevented).toBe(true);
     panel.remove();
   });
+
+  test("focus on a control before the first stop or after the last still wraps", () => {
+    const panel = document.createElement("div");
+    panel.innerHTML =
+      '<span tabindex="-1">Status</span><button type="button">First</button>' +
+      '<button type="button">Last</button><span tabindex="-1">Note</span>';
+    document.body.append(panel);
+    const [status, note] = panel.querySelectorAll<HTMLElement>("span");
+    const [first, last] = panel.querySelectorAll("button");
+    status?.focus();
+    const shiftTab = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true });
+    wrapTab(shiftTab, panel);
+    expect(document.activeElement).toBe(last);
+    expect(shiftTab.defaultPrevented).toBe(true);
+    note?.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+    wrapTab(tab, panel);
+    expect(document.activeElement).toBe(first);
+    expect(tab.defaultPrevented).toBe(true);
+    panel.remove();
+  });
+
+  test("Shift+Tab from a row's status after Import anyway goes to Upload", async () => {
+    const { start, fetchResult, finish } = stubUploads(duplicateUnlessAllowed);
+    await render(
+      inRouter(
+        <UploadDialog
+          open
+          files={[benchy]}
+          onClose={() => {}}
+          start={start}
+          fetchResult={fetchResult}
+        />,
+      ),
+    );
+    await act(async () => button(/^upload 1 file/i).click());
+    await finish(0);
+    const importButton = button(/^import anyway$/i);
+    importButton.focus();
+    await act(async () => importButton.click());
+    await settle();
+    const status = rowOf("Benchy (2).3mf").querySelector<HTMLElement>(".ph-upload-status");
+    if (status === null) throw new Error("no row status");
+    expect(document.activeElement).toBe(status);
+    await press(status, "Tab", { shiftKey: true, cancelable: true });
+    expect(document.activeElement).toBe(button(/^Upload/));
+  });
 });
