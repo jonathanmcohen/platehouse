@@ -3,7 +3,8 @@
 // See README.md in this folder for the design and its history.
 import type { Transaction } from "kysely";
 import type { DB, PreviewFailureReason } from "../db/types.js";
-import type { DerivedContext } from "./context.js";
+import { DERIVED_MESSAGES } from "./client.js";
+import type { DerivedContext, Recorder } from "./context.js";
 import { isPreviewKind, LIVE_STATES } from "./kinds.js";
 import { previewState } from "./picture.js";
 
@@ -86,7 +87,17 @@ export function createPictureRecorder(ctx: DerivedContext) {
     };
   }
 
-  return { recomputePreview, pictureFailure };
+  /**
+   * A picture job marks nothing when queued (its status follows from the job,
+   * recomputePreview), and records a failed attempt when it cannot be queued.
+   */
+  const recorder: Recorder = {
+    onQueued: async () => ({}),
+    onQueueFailed: async (_trx, row) =>
+      pictureFailure(row.blobId, "queue_failed", DERIVED_MESSAGES.previewQueueFailed),
+  };
+
+  return { recomputePreview, pictureFailure, recorder };
 }
 
 export type PictureRecorder = ReturnType<typeof createPictureRecorder>;

@@ -9,8 +9,8 @@ import { bossDb } from "../jobs/boss.js";
 import { QUEUE } from "../jobs/queues.js";
 import { createRepos } from "../repos/index.js";
 import { blobKey } from "../storage/keys.js";
-import { afterSentence, DERIVED_MESSAGES, type RenderOutput } from "./client.js";
-import type { DerivedContext } from "./context.js";
+import { afterSentence, type RenderOutput } from "./client.js";
+import type { DerivedContext, Recorder } from "./context.js";
 import {
   COLUMN_OF,
   COLUMNS_OF_KIND,
@@ -23,6 +23,7 @@ import {
   PREVIOUS_RENDERS,
   PREVIOUS_RENDERS_SENTENCE_OF,
   type PutOutput,
+  RECORDER_OF,
   STATUS_OF,
   Superseded,
   stateSet,
@@ -37,8 +38,11 @@ export function createRecord(
 ) {
   const { db, store, deps, retry, deleteQuietly, discardStaged } = ctx;
   const { recomputePreview, pictureFailure } = pictures;
-  const { settledOutcome, rendersPredate, keepingPrevious, previousSentence, earlierPreviews } =
-    renders;
+  const { settledOutcome, rendersPredate, previousSentence, earlierPreviews } = renders;
+
+  /** The recorder that writes this kind's state: pictures' or renders'. */
+  const recorderFor = (kind: DerivedKind): Recorder =>
+    RECORDER_OF[kind] === "picture" ? pictures.recorder : renders.recorder;
 
   /**
    * Marks the file failed with DERIVED_MESSAGES.queueFailed. When the
@@ -62,13 +66,7 @@ export function createRecord(
       await trx
         .updateTable("files")
         .set({
-          ...(isPreviewKind(jobKind)
-            ? pictureFailure(row.blobId, "queue_failed", DERIVED_MESSAGES.previewQueueFailed)
-            : stateSet(
-                STATUS_OF[jobKind],
-                "failed",
-                await keepingPrevious(trx, row, jobKind, DERIVED_MESSAGES.queueFailed),
-              )),
+          ...(await recorderFor(jobKind).onQueueFailed(trx, row, jobKind)),
           updatedAt: sql<Date>`now()`,
         })
         .where("id", "=", row.id)
@@ -437,7 +435,7 @@ export function createRecord(
     if (replacing) await discardStaged(source.id);
   }
 
-  return { commitQueueFailed, commitOutputs, commitRenderError, commitSlicerError };
+  return { recorderFor, commitQueueFailed, commitOutputs, commitRenderError, commitSlicerError };
 }
 
 export type DerivedRecord = ReturnType<typeof createRecord>;

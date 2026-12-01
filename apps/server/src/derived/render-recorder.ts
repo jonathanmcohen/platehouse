@@ -6,15 +6,18 @@ import { isUuid } from "../db/ids.js";
 import type { DB, ModelFile } from "../db/types.js";
 import { bossDb } from "../jobs/boss.js";
 import { QUEUE } from "../jobs/queues.js";
-import type { DerivedContext } from "./context.js";
+import { DERIVED_MESSAGES } from "./client.js";
+import type { DerivedContext, Recorder } from "./context.js";
 import {
   COLUMNS_OF_KIND,
+  DERIVED_STATE,
   type DerivedColumn,
   type DerivedJob,
   type DerivedKind,
   type DerivedStatus,
   KEPT_ON_FAILURE,
   PREVIOUS_RENDERS_SENTENCE_OF,
+  stateSet,
 } from "./kinds.js";
 
 export function createRenderRecorder(ctx: DerivedContext) {
@@ -186,7 +189,28 @@ export function createRenderRecorder(ctx: DerivedContext) {
       .executeTakeFirst();
   }
 
+  /**
+   * A render or a mesh is marked pending when queued, keeping the sentence
+   * for renders of an earlier source (issue #146), and failed when it cannot
+   * be queued, with DERIVED_MESSAGES.queueFailed after that sentence (issue #104).
+   */
+  const recorder: Recorder = {
+    onQueued: async (trx, row, kind) =>
+      stateSet(
+        DERIVED_STATE,
+        "pending",
+        row === undefined ? null : await previousSentence(trx, row, kind),
+      ),
+    onQueueFailed: async (trx, row, kind) =>
+      stateSet(
+        DERIVED_STATE,
+        "failed",
+        await keepingPrevious(trx, row, kind, DERIVED_MESSAGES.queueFailed),
+      ),
+  };
+
   return {
+    recorder,
     lockedRenders,
     settledOutcome,
     rendersPredate,

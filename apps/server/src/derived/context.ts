@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import type { SlicerTimeouts } from "@platehouse/slicer-contract";
 import { type Kysely, sql, type Transaction } from "kysely";
 import type { PgBoss } from "pg-boss";
-import type { DB } from "../db/types.js";
+import type { DB, ModelFile, PreviewFailureReason } from "../db/types.js";
 import type { SlicerState } from "../estimates/slicer-state.js";
 import { bossDb } from "../jobs/boss.js";
 import { QUEUE, SLICER_RETRY } from "../jobs/queues.js";
@@ -13,7 +13,13 @@ import { type BuildQueue, memoryGate } from "../memory/gate.js";
 import { createRepos } from "../repos/index.js";
 import type { BlobStore } from "../storage/s3.js";
 import type { SlicerTarget } from "./client.js";
-import { convertExpiryFor, type DerivedJob, type DerivedKind, slicerTarget } from "./kinds.js";
+import {
+  convertExpiryFor,
+  type DerivedColumn,
+  type DerivedJob,
+  type DerivedKind,
+  slicerTarget,
+} from "./kinds.js";
 
 export type DerivedStore = Pick<BlobStore, "putBlob" | "getBlobStream" | "deleteBlobs">;
 
@@ -53,6 +59,31 @@ export interface DerivedDeps {
    * OS's when left out.
    */
   tmpDir?: string;
+}
+
+/** The file columns a recorder's write sets (derived_* and preview_failure_*). */
+export type FileSet = {
+  derivedStatus?: ModelFile["derivedStatus"];
+  derivedMessage?: string | null;
+  previewFailureSourceBlobId?: string | null;
+  previewFailureReason?: PreviewFailureReason | null;
+  previewFailureMessage?: string | null;
+};
+
+/** What one kind of job writes inside record.ts's transactions (issue #419). */
+export interface Recorder {
+  /** Set when a job is queued or a replacement staged; row is lockedRenders' read. */
+  onQueued(
+    trx: Transaction<DB>,
+    row: Pick<ModelFile, "blobId" | DerivedColumn> | undefined,
+    kind: DerivedKind,
+  ): Promise<FileSet>;
+  /** Set when the job could not be queued. */
+  onQueueFailed(
+    trx: Transaction<DB>,
+    row: Pick<ModelFile, "blobId" | DerivedColumn>,
+    kind: DerivedKind,
+  ): Promise<FileSet>;
 }
 
 export function describe(error: unknown): string {
