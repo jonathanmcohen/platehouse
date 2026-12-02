@@ -475,7 +475,7 @@ describe("readInboxFailures", () => {
 
   // Whoever can write the inbox can write failed/ too, and need not be a
   // member: a reason file is opened as the watcher opens a settled file
-  // (inbox/watch.ts OPEN_SETTLED), never through a symlink and never
+  // (inbox/copy.ts OPEN_SETTLED), never through a symlink and never
   // waiting on a FIFO, and only a regular file is read.
   test("a reason file swapped for a symlink after the listing is not followed", async () => {
     const failed = join(dir, "failed");

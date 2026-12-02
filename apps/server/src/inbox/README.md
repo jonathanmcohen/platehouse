@@ -1,3 +1,19 @@
+Modules in this folder, in the order a pass reaches them (watch.ts is the entry and
+composes the rest):
+
+- errors.ts: how an error's code, fault and text are read, and how a message becomes one sentence.
+- reasons.ts: the failed folder's names, the reason texts and their codes, the holding-folder names, the size limit and the strike count.
+- names.ts: the names the inbox ignores, shows and shortens, and the signature that tells one file from another.
+- context.ts: the shared types (a pass, a watched file) and the context the other modules take.
+- copy.ts: opening a settled file, checking it against what settled, and copying it out for ingest.
+- ids.ts: the file id each import attempt chooses, and earlierImport, which finds an import whose answer was lost.
+- probes.ts: the checks that the database, the store and the temp folder answer, under a time limit.
+- outage.ts: holding the imports through an outage, backing off between checks and saying so once.
+- failed.ts: moving a file to failed with its reason file, and checking a file in a holding folder.
+- put-back.ts: putting back what took an imported file's name, only while the name is free.
+- holds.ts: settling an imported file in a holding folder, and sweeping the folders a stopped process left.
+- watch.ts: createInboxWatcher, the pass, the import and the loop, and the exports the server and the tests use.
+
 The inbox watcher. A supported file placed in
 the inbox folder (INBOX_DIR, /data/inbox in the container) becomes a
 model with no manual step, through ingestFile (ingest/ingest.ts), each file

@@ -141,7 +141,7 @@ export type ActivityEvent =
       name: string;
       /** The reason in plain words, without the code the reason file starts with. */
       reason: string;
-      /** That code (changed, too_large, ...; inbox/watch.ts reasonCode), or null for a file with none. */
+      /** That code (changed, too_large, ...; inbox/reasons.ts reasonCode), or null for a file with none. */
       reasonCode: string | null;
       /**
        * For a duplicate, the model the reason names and how many others
@@ -449,7 +449,7 @@ function shownName(name: string): string {
 }
 
 /**
- * The inbox's failed files (inbox/watch.ts moves each to failed/<name> with
+ * The inbox's failed files (inbox/failed.ts moves each to failed/<name> with
  * <name>.reason.txt beside it), newest reason file first, at most limit.
  * A reason file counts only while something is under <name> beside it in
  * failed/, of any type: a regular file, a folder, a FIFO, a socket or a
@@ -526,7 +526,7 @@ export async function readInboxFailures(
     } catch {
       reason = "";
     }
-    // A reason file starts with its code (inbox/watch.ts reasonFileText); an
+    // A reason file starts with its code (inbox/reasons.ts reasonFileText); an
     // older one holds the sentence alone.
     const parsed = parseReasonFile(reason);
     const shown = scrubText(parsed.reason) || "No reason was recorded.";
