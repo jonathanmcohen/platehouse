@@ -57,7 +57,15 @@ const DERIVED_MODULES = [
 ];
 
 /** The modules src/inbox/ holds. */
-const INBOX_MODULES = ["context.ts", "copy.ts", "errors.ts", "names.ts", "reasons.ts", "watch.ts"];
+const INBOX_MODULES = [
+  "context.ts",
+  "copy.ts",
+  "errors.ts",
+  "ids.ts",
+  "names.ts",
+  "reasons.ts",
+  "watch.ts",
+];
 
 /** The .ts file names directly under src/<dir>/, sorted. */
 function sources(dir: string): string[] {
