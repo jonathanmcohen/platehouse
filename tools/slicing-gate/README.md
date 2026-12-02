@@ -323,7 +323,7 @@ name objects in a file, so they are not copied into the report.
 | What | Version | Checked against |
 |---|---|---|
 | Base image | ubuntu:24.04 | index digest `sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852` |
-| apt packages | Ubuntu snapshot 20261107T000000Z | signed snapshot index (apt) |
+| apt packages | Ubuntu snapshot 20261202T000000Z | signed snapshot index (apt) |
 | ca-certificates, openssl (bootstrap) | ca-certificates 20240203, openssl 3.0.13-0ubuntu3 | the noble release pocket of the live Ubuntu archive, which never changes; installed in both stages before the snapshot is switched on, because the snapshot service is https only and the base image has no CA bundle. Their other dependencies (debconf, libssl3t64) are already in the base image. Both are installed again from the snapshot once it is on, so the image carries the snapshot's versions |
 | OrcaSlicer | v2.5.0 Ubuntu 24.04 AppImage | sha256 `d13eb0a9cd618ed080ab6b82c64c0a60c4501aac91e88d5ac2c3b526fb141a7c` |
 | OrcaSlicer profiles (JSON) | source tag v2.5.0, commit `40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19` | git fetch of that commit (not the tag), HEAD checked equal; BBL.json and OrcaFilamentLibrary.json versions checked against the AppImage's .opc stamps |

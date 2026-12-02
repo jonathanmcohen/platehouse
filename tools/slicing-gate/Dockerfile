@@ -41,7 +41,7 @@ ARG BASE=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef
 # stage's first Node call with "libatomic.so.1: cannot open shared object
 # file" (exit 127). Each stage runs check-libs.sh on /opt/node/bin/node before
 # it first calls Node, so a missing library fails there, naming the library.
-ARG APT_SNAPSHOT=20261107T000000Z
+ARG APT_SNAPSHOT=20261202T000000Z
 
 FROM --platform=linux/amd64 ${BASE} AS fetch
 ARG APT_SNAPSHOT
