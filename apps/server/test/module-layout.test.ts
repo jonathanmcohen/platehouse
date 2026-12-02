@@ -63,6 +63,7 @@ const INBOX_MODULES = [
   "errors.ts",
   "ids.ts",
   "names.ts",
+  "outage.ts",
   "probes.ts",
   "reasons.ts",
   "watch.ts",
@@ -205,6 +206,9 @@ describe("the inbox folder's files", () => {
   /** Variables the watcher reassigns: only their own module may mention them. */
   const STATE_OWNERS = [
     ["copiesSwept", "copy.ts"],
+    ["copyFaults", "outage.ts"],
+    ["unseenTries", "outage.ts"],
+    ["unseenCounting", "outage.ts"],
     ["passCut", "watch.ts"],
     ["passCursor", "watch.ts"],
   ] as const;
