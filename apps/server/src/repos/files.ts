@@ -59,7 +59,7 @@ export function filesRepo(db: Kysely<DB>) {
 
     /**
      * The file rows with these ids, in one query, each with its model and
-     * whether that model is live: how the inbox watcher (inbox/watch.ts)
+     * whether that model is live: how the inbox watcher (inbox/ids.ts)
      * tells that one of its own earlier attempts already made a model. The
      * watcher chooses the ids before it calls ingest (inboxFileId), so only a
      * row an attempt wrote can match; an upload of the same name and bytes

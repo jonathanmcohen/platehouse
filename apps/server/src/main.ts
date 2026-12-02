@@ -430,7 +430,7 @@ export async function start(config: Config, options: StartOptions = {}): Promise
     // Two hooks on purpose, afterCommit here and onIngested below (the maintainer,
     // 2026-11-11): afterCommit runs inside ingestFile, only for the attempt
     // whose rows committed, while onIngested also runs on the inbox
-    // watcher's lost-answer path (inbox/watch.ts, earlierImport), where an
+    // watcher's lost-answer path (inbox/ids.ts, earlierImport), where an
     // earlier attempt's import is found and ingestFile is not called again.
     // Folding the render into onIngested would change when renders are
     // queued; a render that path misses is picked up by checkRenders.
