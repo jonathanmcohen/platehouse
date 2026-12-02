@@ -62,6 +62,7 @@ const INBOX_MODULES = [
   "copy.ts",
   "errors.ts",
   "failed.ts",
+  "holds.ts",
   "ids.ts",
   "names.ts",
   "outage.ts",
@@ -211,6 +212,8 @@ describe("the inbox folder's files", () => {
     ["copyFaults", "outage.ts"],
     ["unseenTries", "outage.ts"],
     ["unseenCounting", "outage.ts"],
+    ["startupHolds", "holds.ts"],
+    ["holdsCut", "holds.ts"],
     ["passCut", "watch.ts"],
     ["passCursor", "watch.ts"],
   ] as const;
