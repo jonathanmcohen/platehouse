@@ -57,7 +57,7 @@ const DERIVED_MODULES = [
 ];
 
 /** The modules src/inbox/ holds. */
-const INBOX_MODULES = ["watch.ts"];
+const INBOX_MODULES = ["errors.ts", "watch.ts"];
 
 /** The .ts file names directly under src/<dir>/, sorted. */
 function sources(dir: string): string[] {
