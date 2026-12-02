@@ -38,7 +38,7 @@ export const PLATE_MESH_READ_PEAK_MB =
 /**
  * The most memory, in MiB, a STEP preview's mesh read holds at once: the
  * mesh's chunks and their joined copy while Buffer.concat runs (readAll in
- * derived/derived.ts), twice the largest stored mesh a preview reads
+ * derived/context.ts), twice the largest stored mesh a preview reads
  * (PREVIEW_MESH_MAX_BYTES in derived/preview.ts, the contract's
  * stepOutputBytes), so 512 MiB. The STL is made a chunk at a time and written
  * to disk, never held.

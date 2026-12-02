@@ -1,5 +1,5 @@
 // Working copies a crash can leave in TMP_DIR: each render's own folder
-// (render-*, made in derived.ts) and each plate mesh's (plate-mesh-*). A job
+// (render-*, made in run.ts) and each plate mesh's (plate-mesh-*). A job
 // removes its own folder when it ends; a process killed in the middle cannot.
 // The server sweeps them once at start-up, before any queue starts, so no job
 // of this process owns one. Uploads and inbox copies live in folders of their

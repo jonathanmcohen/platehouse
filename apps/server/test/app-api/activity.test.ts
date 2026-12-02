@@ -673,7 +673,7 @@ describe("a failed render on the Activity page", () => {
   /**
    * A long OpenSCAD run as the slicer stores it: the last lines of its
    * output (the slicer keeps at most 20 lines and 2000 characters), its
-   * ERROR line last, after the sentence derived.ts puts in front when the
+   * ERROR line last, after the sentence render-recorder.ts puts in front when the
    * file still shows an earlier version's renders. Cleaned, it is longer
    * than SCRUB_MAX_CHARS, so cutting it to its start loses the ERROR line.
    */

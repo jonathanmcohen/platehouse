@@ -2,13 +2,13 @@
 // POST /v1/scad/stl, /v1/scad/png, /v1/step/glb and, for STL and STEP
 // preview pictures (issue #316), /v1/stl/png. One request per call and
 // no retry here: what went wrong is reported as one of the errors below, and
-// the job decides (derived.ts). A 409 busy or a lost connection is
+// the job decides (run.ts). A 409 busy or a lost connection is
 // retryable, and pg-boss retries the job under its own settings
 // (SLICER_RETRY); a 422 is the program's own answer and final. A slicer
 // that takes no connection, or answers 404 because its image is older
 // than this app and lacks the route, is SlicerDown: not the file's
 // doing, so the job waits for the slicer without using a retry, for up to
-// 2 hours (SLICER_DOWN_LIMIT_MS in derived.ts). A 503 sandbox_off is
+// 2 hours (SLICER_DOWN_LIMIT_MS in kinds.ts). A 503 sandbox_off is
 // SandboxOff: the slicer's sandbox is off, which the job records once with
 // its reason instead of waiting. A streamed body that fails
 // partway (the store went away while a STEP file was read from it) rejects
@@ -23,7 +23,7 @@ import { LIMITS, type SandboxOffBody, slicerContract } from "@platehouse/slicer-
  * source than its own, for a .scad (STL and preview) and a STEP file
  * (mesh). It is written here once: previousRendersScad and
  * previousRendersStep below add the lead-in to the program's own words,
- * and derived.ts puts it, without a lead-in, before a later failure's
+ * and render-recorder.ts puts it, without a lead-in, before a later failure's
  * message while those renders are still shown (issue #104). It names the
  * file's own source "the current version" and the renders' source "an
  * earlier version", and the replace* messages say a dropped replacement
@@ -254,7 +254,7 @@ export const RENDER_UPLOAD_TIMEOUT_MS = 600 * 1000;
  * 750 s) and 300 s more to store the GLB in the bucket afterwards, 1050 s in
  * all. Under pg-boss's default, 15 minutes, a slow bucket could have a job
  * that had already stored its mesh expired and run again. Each conversion
- * job is sent with it (slicerSendOptions in derived.ts), since the slicer
+ * job is sent with it (slicerSendOptions in kinds.ts), since the slicer
  * queue's other jobs keep their own expiry.
  */
 export const CONVERT_EXPIRE_SECONDS = (RENDER_UPLOAD_TIMEOUT_MS + RENDER_TIMEOUT_MS) / 1000 + 300;

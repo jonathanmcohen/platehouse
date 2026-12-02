@@ -1,3 +1,17 @@
+The modules derived.ts was split into, in the order a job reaches them (derived.ts is the entry and
+composes the rest):
+
+- derived.ts: createDerived, the job handlers, and the public exports.
+- kinds.ts: the job kinds, the file and column tables, the constants and messages, slicerSendOptions and RECORDER_OF.
+- context.ts: createDerivedContext, the repos, the slicer's limits and targets, and the helpers every job body uses.
+- picture-recorder.ts: the picture's recorder: recomputePreview and pictureFailure.
+- render-recorder.ts: the render's recorder, and the previous-version sentences.
+- record.ts: the shared transactions that write a job's outcome (commitOutputs, commitRenderError, commitSlicerError, commitQueueFailed).
+- queueing.ts: queueJob, the three renders' entry points, afterUpload and replaceFile.
+- check.ts: the render check (checkRenders).
+- backfill.ts: the preview backfill and the sandbox requeue.
+- run.ts: runJob, which runs one job and waits out a slicer or a store that is down.
+
 OpenSCAD renders and STEP meshes in the app, so STL and STEP files can be
 viewed in 3D, and replacing a .scad file renders it again. A .scad file gets an STL and a PNG preview, a STEP file a
 GLB mesh, all made by the slicer container (scad.ts, step.ts, client.ts)
@@ -31,7 +45,8 @@ card and the model page in place of the file-type icon (preview.ts):
   previous version's" when a later render fails (issue #103's rule): the
   card cannot say a picture is of an earlier version, so a render or
   conversion the program rejects deletes the earlier preview, and the card
-  shows the icon until a render succeeds (KEPT_ON_FAILURE).
+  shows the icon until a render succeeds (render-recorder.ts's KEPT_ON_FAILURE,
+  which has no entry for a picture).
 - Files stored before previews existed get one from backfillPreviews, a
   maintenance task that queues one batch at a time. It also queues again
   a preview that failed because the slicer or the store stayed down, or
@@ -188,7 +203,7 @@ a .3mf and an STL, which have neither. preview_status (migration 0012,
 issue #380) is the same for an STL's or STEP file's preview picture, and
 null until one is queued. No job writes it: the preview kinds write only
 the fact columns, and recomputePreview works preview_status out from them
-(STATUS_OF), so derived_status, which the public API answers as
+(in picture-recorder.ts), so derived_status, which the public API answers as
 derivedStatus, keeps its 0.1.0 meaning: a STEP file whose mesh is stored
 is 'ok' whatever becomes of its picture. A job that finishes while a newer
 replacement of the file is still queued leaves its status 'pending'
