@@ -37,7 +37,7 @@
 // (DERIVED_MESSAGES.previewFailed, or previewRejected before OpenSCAD's own
 // words), so the page can say it in its language. Everything else (busy, a
 // lost connection, a slicer that is down or older than this app) comes from
-// postRender as it does for every render, and the job decides (derived.ts).
+// postRender as it does for every render, and the job decides (run.ts).
 import { createReadStream, createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";

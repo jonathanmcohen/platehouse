@@ -218,7 +218,7 @@ describe("createBuildQueue", () => {
 });
 
 // The 0.1.1 memory gate: a STEP preview's mesh read goes through the same
-// queue as the plate builds (derived/derived.ts), run first. It waits only
+// queue as the plate builds (derived/preview.ts), run first. It waits only
 // for the job that is running, never for the builds waiting, takes no
 // waiting place from them and is never refused as busy.
 describe("a job run first", () => {

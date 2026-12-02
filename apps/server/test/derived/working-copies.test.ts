@@ -1,5 +1,5 @@
 // The start-up sweep of working copies a crash left in TMP_DIR: the render-*
-// folders of derived.ts and the plate-mesh-* folders of the plate mesh code.
+// folders of run.ts and the plate-mesh-* folders of the plate mesh code.
 // Nothing else is touched, and a link is never followed.
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -134,7 +134,7 @@ const SERVER_ALLOWANCE_MB = 512;
  * SERVER_ALLOWANCE_MB: each at most `bytes`, at most `atOnce` at a time.
  */
 const SMALL_BUFFERS = [
-  // A .scad source, read whole to send it twice (derived/derived.ts readAll);
+  // A .scad source, read whole to send it twice (derived/context.ts readAll);
   // slicer jobs run one at a time.
   { path: ".scad source", bytes: LIMITS.scadBodyBytes, atOnce: 1 },
   // A slice answer from the slicer (estimates/client.ts); one at a time.

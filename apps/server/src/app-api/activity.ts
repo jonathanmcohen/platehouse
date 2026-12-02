@@ -272,7 +272,7 @@ export const ROW_LABELS: Readonly<Record<QueueRowId, string>> = {
   other: "Other slicer work",
 };
 
-/** The slicer queue's job kinds (estimates/service.ts, derived/derived.ts) and their rows. */
+/** The slicer queue's job kinds (estimates/service.ts, derived/kinds.ts) and their rows. */
 const SLICER_KIND_ROWS: Readonly<Record<string, QueueRowId>> = {
   slice: "estimates",
   "render-scad": "renders",
