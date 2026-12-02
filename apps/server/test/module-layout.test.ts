@@ -66,6 +66,7 @@ const INBOX_MODULES = [
   "names.ts",
   "outage.ts",
   "probes.ts",
+  "put-back.ts",
   "reasons.ts",
   "watch.ts",
 ];
