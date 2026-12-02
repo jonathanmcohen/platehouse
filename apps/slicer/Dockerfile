@@ -44,7 +44,7 @@ ARG BASE=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef
 # (issue #158) and the one against the snapshot (issue #150), so an index it
 # could not fetch fails the build there, with the server's error, instead of
 # a command later as "Unable to locate package".
-ARG APT_SNAPSHOT=20261107T000000Z
+ARG APT_SNAPSHOT=20261202T000000Z
 
 # The versions the server reports in /v1/health, so the app can re-estimate when Orca changes. The Orca and
 # OpenSCAD download URLs are built from them, so they cannot drift apart.
