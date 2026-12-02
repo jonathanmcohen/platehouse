@@ -8,14 +8,13 @@ import { DERIVED_MESSAGES } from "./client.js";
 import { type DerivedContext, describe } from "./context.js";
 import {
   DERIVED_KINDS,
-  DERIVED_STATE,
   type DerivedJob,
   hasDerived,
   isPreviewKind,
   JOB_KIND_OF,
   LIVE_STATES,
+  RECORDER_OF,
   RENDER_CHECK_GRACE_MS,
-  STATUS_OF,
   slicerSendOptions,
   stateSet,
 } from "./kinds.js";
@@ -110,7 +109,7 @@ export function createCheck(
       // picture job says nothing about its mesh.
       const jobs = (await jobsOfFile(trx, row.id)).filter((j) => {
         const kind = j.data?.kind;
-        return Object.hasOwn(STATUS_OF, kind) && STATUS_OF[kind] === DERIVED_STATE;
+        return Object.hasOwn(RECORDER_OF, kind) && RECORDER_OF[kind] === "render";
       });
       if (jobs.some((j) => LIVE_STATES.has(j.state))) return false;
       const last = jobs.at(-1);
@@ -120,11 +119,7 @@ export function createCheck(
       await trx
         .updateTable("files")
         .set({
-          ...stateSet(
-            DERIVED_STATE,
-            "failed",
-            await keepingPrevious(trx, row, last.data.kind, lost),
-          ),
+          ...stateSet("failed", await keepingPrevious(trx, row, last.data.kind, lost)),
           updatedAt: sql<Date>`now()`,
         })
         .where("id", "=", row.id)
