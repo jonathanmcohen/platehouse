@@ -705,7 +705,7 @@ describe("after ingest", () => {
         return 1;
       },
     };
-    // The wiring the watch.ts header gives the server, as written there.
+    // The wiring watch.ts gives the server above createInboxWatcher, as written there.
     const w = createInboxWatcher({
       ...without,
       onIngested: (r) => estimates.enqueueFile(r.fileId),
