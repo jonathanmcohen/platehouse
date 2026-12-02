@@ -1,6 +1,6 @@
 // The derived renders' job kinds, their file and column tables, and the timing
 // constants and messages around them. Nothing here touches the queue or a repo.
-// See README.md in this folder: the job kinds, the waits and the renders a failure keeps.
+// See README.md in this folder: the job kinds and the waits (KEPT_ON_FAILURE, the renders a failure keeps, is in render-recorder.ts).
 import { LIMITS, type SlicerTimeouts } from "@platehouse/slicer-contract";
 import type { FileKind } from "../db/types.js";
 import {
@@ -12,7 +12,6 @@ import { BlobNotFound, StoreError, StoreUnavailable } from "../storage/s3.js";
 import {
   CONVERT_EXPIRE_SECONDS,
   DERIVED_MESSAGES,
-  PREVIOUS_RENDERS_SENTENCE,
   RENDER_TIMEOUT_MS,
   RENDER_UPLOAD_TIMEOUT_MS,
   type RenderOutput,
@@ -310,30 +309,6 @@ export const COLUMNS_OF_KIND: Readonly<Record<DerivedKind, readonly DerivedColum
   [DERIVED_KINDS.previewStep]: ["renderPngBlobId"],
 };
 
-/** A pair of file columns that hold a job's state: its status and its message. */
-interface StatusColumns {
-  status: "derivedStatus" | "previewStatus";
-  message: "derivedMessage" | "previewMessage";
-}
-
-export const DERIVED_STATE: StatusColumns = { status: "derivedStatus", message: "derivedMessage" };
-const PREVIEW_STATE: StatusColumns = { status: "previewStatus", message: "previewMessage" };
-
-/**
- * Where each job kind keeps its state (issue #380): a .scad's render and a
- * STEP file's mesh in derived_status and derived_message, as in 0.1.0, which
- * those jobs write; and an STL's or STEP file's preview picture in
- * preview_status and preview_message, which no job writes: the picture jobs
- * write the facts, and recomputePreview works the status out from them
- * (picture.ts, issue #389).
- */
-export const STATUS_OF: Readonly<Record<DerivedKind, StatusColumns>> = {
-  [DERIVED_KINDS.renderScad]: DERIVED_STATE,
-  [DERIVED_KINDS.convertStep]: DERIVED_STATE,
-  [DERIVED_KINDS.renderStl]: PREVIEW_STATE,
-  [DERIVED_KINDS.previewStep]: PREVIEW_STATE,
-};
-
 /** Which recorder writes each kind's state: the render recorder or the picture recorder. */
 export const RECORDER_OF: Readonly<Record<DerivedKind, "render" | "picture">> = {
   [DERIVED_KINDS.renderScad]: "render",
@@ -347,57 +322,13 @@ export function isPreviewKind(kind: unknown): boolean {
   return kind === DERIVED_KINDS.renderStl || kind === DERIVED_KINDS.previewStep;
 }
 
-/** A set() for one pair of status columns. */
+/** A set() for a render's state: derived_status and derived_message. */
 export function stateSet(
-  cols: StatusColumns,
   status: DerivedStatus | null,
   message: string | null,
-): Partial<Record<StatusColumns["status"] | StatusColumns["message"], string | null>> {
-  return { [cols.status]: status, [cols.message]: message };
+): { derivedStatus: DerivedStatus | null; derivedMessage: string | null } {
+  return { derivedStatus: status, derivedMessage: message };
 }
-
-/**
- * The columns a job leaves as they are when the program rejects the file's
- * source, to be shown as the previous version's (issue #103). The rest of
- * COLUMNS_OF_KIND, a preview picture, is deleted then (issue #316), since a
- * card cannot say a picture is of an earlier version. Only these columns
- * can hold renders older than the file's source (rendersPredate).
- */
-export const KEPT_ON_FAILURE: Readonly<Record<DerivedKind, readonly DerivedColumn[]>> = {
-  [DERIVED_KINDS.renderScad]: ["renderStlBlobId", "renderPngBlobId"],
-  [DERIVED_KINDS.convertStep]: ["meshBlobId"],
-  [DERIVED_KINDS.renderStl]: [],
-  [DERIVED_KINDS.previewStep]: [],
-};
-
-/**
- * What goes before a render error when the renders the file shows are from
- * an earlier source; null for the preview kinds, which keep none.
- */
-export const PREVIOUS_RENDERS: Readonly<Record<DerivedKind, string | null>> = {
-  [DERIVED_KINDS.renderScad]: DERIVED_MESSAGES.previousRendersScad,
-  [DERIVED_KINDS.convertStep]: DERIVED_MESSAGES.previousRendersStep,
-  [DERIVED_KINDS.renderStl]: null,
-  [DERIVED_KINDS.previewStep]: null,
-};
-
-/**
- * The same sentence without its lead-in to the program's words ("OpenSCAD
- * said:", "The converter said:"), PREVIOUS_RENDERS_SENTENCE from client.ts:
- * what goes before a later final failure that is the slicer's or the
- * store's, a render that could not be queued, or a render the render check
- * found dead, while the renders the file shows are still from an earlier
- * source (issue #104). The lead-in would put the slicer's or the store's
- * message in the program's mouth. Renders older than the file's source only
- * stay attached after the program rejected that source (commitRenderError),
- * so the sentence is still true when it is used.
- */
-export const PREVIOUS_RENDERS_SENTENCE_OF: Readonly<Record<DerivedKind, string | null>> = {
-  [DERIVED_KINDS.renderScad]: PREVIOUS_RENDERS_SENTENCE.scad,
-  [DERIVED_KINDS.convertStep]: PREVIOUS_RENDERS_SENTENCE.step,
-  [DERIVED_KINDS.renderStl]: null,
-  [DERIVED_KINDS.previewStep]: null,
-};
 
 /** The kind sandboxMessage takes for each job kind. */
 export const SANDBOX_KIND: Readonly<Record<DerivedKind, "scad" | "step" | "stl" | "preview">> = {
@@ -416,29 +347,20 @@ export const OUTAGES: Readonly<
     Outage,
     {
       reason: "slicer_down" | "store_down";
-      /** The code a picture's outage failure is stored with (files.preview_failure_reason). */
-      previewReason: "slicer_down" | "store_down";
       message: string;
       replaceMessage: string;
-      previewMessage: string;
     }
   >
 > = {
   slicer: {
     reason: "slicer_down",
-    previewReason: "slicer_down",
     message: DERIVED_MESSAGES.slicerDown,
     replaceMessage: DERIVED_MESSAGES.replaceSlicerDown,
-    // A picture's outage is tried again by the preview backfill, so it says
-    // so (issue #379), and a replacement's picture records nothing at all.
-    previewMessage: DERIVED_MESSAGES.previewSlicerDown,
   },
   store: {
     reason: "store_down",
-    previewReason: "store_down",
     message: DERIVED_MESSAGES.storeDown,
     replaceMessage: DERIVED_MESSAGES.replaceStoreDown,
-    previewMessage: DERIVED_MESSAGES.previewStoreDown,
   },
 };
 

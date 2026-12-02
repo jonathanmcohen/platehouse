@@ -5,8 +5,17 @@ import type { Transaction } from "kysely";
 import type { DB, PreviewFailureReason } from "../db/types.js";
 import { DERIVED_MESSAGES } from "./client.js";
 import type { DerivedContext, Recorder } from "./context.js";
-import { isPreviewKind, LIVE_STATES, OUTAGES } from "./kinds.js";
+import { isPreviewKind, LIVE_STATES } from "./kinds.js";
 import { previewState } from "./picture.js";
+
+/**
+ * A picture's outage is tried again by the preview backfill, so it says so
+ * (issue #379), and a replacement's picture records nothing at all.
+ */
+const OUTAGE_SENTENCE = {
+  slicer: DERIVED_MESSAGES.previewSlicerDown,
+  store: DERIVED_MESSAGES.previewStoreDown,
+} as const;
 
 export function createPictureRecorder(ctx: DerivedContext) {
   const { jobsOfFile } = ctx;
@@ -110,7 +119,7 @@ export function createPictureRecorder(ctx: DerivedContext) {
     // #389). A picture of the current source stays ok either way.
     onFinalFailure: async (_trx, _row, _kind, source, replacing, message, reason) =>
       replacing ? null : pictureFailure(source.id, reason, message),
-    outageMessage: (outage) => OUTAGES[outage].previewMessage,
+    outageMessage: (outage) => OUTAGE_SENTENCE[outage],
     recordsTempFailure: true,
     onStale: (fileId, selfJobId) =>
       ctx.db.transaction().execute((trx) => recomputePreview(trx, fileId, selfJobId)),

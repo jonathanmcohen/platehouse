@@ -6,21 +6,43 @@ import { isUuid } from "../db/ids.js";
 import type { DB, ModelFile } from "../db/types.js";
 import { bossDb } from "../jobs/boss.js";
 import { QUEUE } from "../jobs/queues.js";
-import { afterSentence, DERIVED_MESSAGES } from "./client.js";
+import { afterSentence, DERIVED_MESSAGES, PREVIOUS_RENDERS_SENTENCE } from "./client.js";
 import type { DerivedContext, Recorder } from "./context.js";
 import {
   COLUMNS_OF_KIND,
-  DERIVED_STATE,
   type DerivedColumn,
   type DerivedJob,
   type DerivedKind,
   type DerivedStatus,
-  KEPT_ON_FAILURE,
+  FILE_KIND_OF,
   OUTAGES,
-  PREVIOUS_RENDERS,
-  PREVIOUS_RENDERS_SENTENCE_OF,
   stateSet,
 } from "./kinds.js";
+
+/**
+ * The columns a job leaves as they are when the program rejects the file's
+ * source, to be shown as the previous version's (issue #103). The rest of
+ * COLUMNS_OF_KIND, a preview picture, is deleted then (issue #316), since a
+ * card cannot say a picture is of an earlier version. Only these columns
+ * can hold renders older than the file's source (rendersPredate).
+ */
+const KEPT_ON_FAILURE: Readonly<Record<"scad" | "step", readonly DerivedColumn[]>> = {
+  scad: ["renderStlBlobId", "renderPngBlobId"],
+  step: ["meshBlobId"],
+};
+
+/** What goes before a render error when the renders the file shows are from an earlier source. */
+const PREVIOUS_RENDERS_LEAD: Readonly<Record<"scad" | "step", string>> = {
+  scad: DERIVED_MESSAGES.previousRendersScad,
+  step: DERIVED_MESSAGES.previousRendersStep,
+};
+
+/** The file kind of a render job: "scad" for render-scad, "step" for convert-step. */
+function renderFileKind(kind: DerivedKind): "scad" | "step" {
+  const fileKind = FILE_KIND_OF[kind];
+  if (fileKind === "stl") throw new Error(`${kind} is a picture job, not a render`);
+  return fileKind;
+}
 
 export function createRenderRecorder(ctx: DerivedContext) {
   const { deps } = ctx;
@@ -97,7 +119,7 @@ export function createRenderRecorder(ctx: DerivedContext) {
   ): Promise<boolean> {
     // Only the renders a failure keeps can be older than the source: a
     // preview of an earlier source is deleted when its render fails.
-    const ids = KEPT_ON_FAILURE[jobKind]
+    const ids = KEPT_ON_FAILURE[renderFileKind(jobKind)]
       .map((c) => row[c])
       .filter((id): id is string => id !== null);
     if (ids.length === 0) return false;
@@ -143,7 +165,7 @@ export function createRenderRecorder(ctx: DerivedContext) {
     jobKind: DerivedKind,
   ): Promise<string | null> {
     return (await rendersPredate(trx, row, jobKind, row.blobId, false))
-      ? PREVIOUS_RENDERS_SENTENCE_OF[jobKind]
+      ? PREVIOUS_RENDERS_SENTENCE[renderFileKind(jobKind)]
       : null;
   }
 
@@ -198,39 +220,36 @@ export function createRenderRecorder(ctx: DerivedContext) {
    */
   const recorder: Recorder = {
     onQueued: async (trx, row, kind) =>
-      stateSet(
-        DERIVED_STATE,
-        "pending",
-        row === undefined ? null : await previousSentence(trx, row, kind),
-      ),
+      stateSet("pending", row === undefined ? null : await previousSentence(trx, row, kind)),
     onQueueFailed: async (trx, row, kind) =>
-      stateSet(
-        DERIVED_STATE,
-        "failed",
-        await keepingPrevious(trx, row, kind, DERIVED_MESSAGES.queueFailed),
-      ),
-    kept: (kind) => KEPT_ON_FAILURE[kind],
-    onStored: (_kind, outcome) => stateSet(DERIVED_STATE, outcome.status, outcome.message),
+      stateSet("failed", await keepingPrevious(trx, row, kind, DERIVED_MESSAGES.queueFailed)),
+    kept: (kind) => KEPT_ON_FAILURE[renderFileKind(kind)],
+    onStored: (_kind, outcome) => stateSet(outcome.status, outcome.message),
     onRenderFailed: async (trx, row, kind, source, replacing, programMessage) => {
       // After this write the file's source is source (the rejected one), and
       // its kept renders stay as they are.
       const predate = await rendersPredate(trx, row, kind, source.id, replacing);
-      const lead = PREVIOUS_RENDERS[kind];
-      const message =
-        predate && lead !== null ? afterSentence(lead, programMessage) : programMessage;
+      const message = predate
+        ? afterSentence(PREVIOUS_RENDERS_LEAD[renderFileKind(kind)], programMessage)
+        : programMessage;
       const outcome = await settledOutcome(
         trx,
         row.id,
         source.id,
         { status: "failed", message },
-        predate ? PREVIOUS_RENDERS_SENTENCE_OF[kind] : null,
+        predate ? PREVIOUS_RENDERS_SENTENCE[renderFileKind(kind)] : null,
       );
-      return stateSet(DERIVED_STATE, outcome.status, outcome.message);
+      return stateSet(outcome.status, outcome.message);
     },
     alreadyOk: (row, source) => row.blobId === source.id && row.derivedStatus === "ok",
     onFinalFailure: async (trx, row, kind, source, _replacing, message) => {
       // The file keeps its source and renders, so the sentence, when it
-      // applies, goes before the failure or stands alone while pending.
+      // applies, goes before the failure or stands alone while pending. It
+      // goes without a lead-in to the program's words ("OpenSCAD said:"),
+      // which would put the slicer's or the store's message in the
+      // program's mouth. Renders older than the file's source only stay
+      // attached after the program rejected that source (commitRenderError),
+      // so the sentence is still true when it is used.
       const sentence = await previousSentence(trx, row, kind);
       const outcome = await settledOutcome(
         trx,
@@ -239,7 +258,7 @@ export function createRenderRecorder(ctx: DerivedContext) {
         { status: "failed", message: sentence === null ? message : `${sentence} ${message}` },
         sentence,
       );
-      return stateSet(DERIVED_STATE, outcome.status, outcome.message);
+      return stateSet(outcome.status, outcome.message);
     },
     outageMessage: (outage, replacing) =>
       replacing ? OUTAGES[outage].replaceMessage : OUTAGES[outage].message,
@@ -251,7 +270,6 @@ export function createRenderRecorder(ctx: DerivedContext) {
     recorder,
     lockedRenders,
     settledOutcome,
-    rendersPredate,
     keepingPrevious,
     previousSentence,
     earlierPreviews,

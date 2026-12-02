@@ -328,14 +328,14 @@ export function createRun(ctx: DerivedContext, record: DerivedRecord, backfill: 
       const outage = outageOf(error);
       if (outage !== null) {
         if (!pastDeadline(job)) return waitOut(job, attempt, outage, error);
-        const { reason, previewReason } = OUTAGES[outage];
+        const { reason } = OUTAGES[outage];
         await commitSlicerError(
           job.kind,
           file,
           source,
           replacing,
           recorderFor(job.kind).outageMessage(outage, replacing),
-          previewReason,
+          reason,
           selfJobId,
         );
         console.error(
