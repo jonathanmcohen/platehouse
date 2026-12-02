@@ -57,7 +57,7 @@ const DERIVED_MODULES = [
 ];
 
 /** The modules src/inbox/ holds. */
-const INBOX_MODULES = ["context.ts", "errors.ts", "names.ts", "reasons.ts", "watch.ts"];
+const INBOX_MODULES = ["context.ts", "copy.ts", "errors.ts", "names.ts", "reasons.ts", "watch.ts"];
 
 /** The .ts file names directly under src/<dir>/, sorted. */
 function sources(dir: string): string[] {
@@ -195,6 +195,7 @@ describe("the inbox folder's files", () => {
 
   /** Variables the watcher reassigns: only their own module may mention them. */
   const STATE_OWNERS = [
+    ["copiesSwept", "copy.ts"],
     ["passCut", "watch.ts"],
     ["passCursor", "watch.ts"],
   ] as const;
