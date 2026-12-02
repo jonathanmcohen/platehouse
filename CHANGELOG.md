@@ -27,6 +27,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - A crafted .3mf plate now stops sooner when opened in 3D, so it holds up other 3D views for a few seconds instead of up to half a minute. Real projects, including big multi-plate ones, are not affected ([#504](https://github.com/jonathanmcohen/platehouse/issues/504)).
 - The upload dialog now keeps Tab and Shift+Tab inside it, like the other dialogs ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - More tags no longer announces "expanded" or "collapsed"; its label already says which ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- The server's render code and its inbox watcher are split into smaller files, and their design notes moved to a README beside the code. Nothing they do changes ([#419](https://github.com/jonathanmcohen/platehouse/issues/419), [#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
 
 ### Fixed
 
