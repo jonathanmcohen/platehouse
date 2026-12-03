@@ -47,3 +47,11 @@ overrides:
   "copy-webpack-plugin>serialize-javascript": ">=7.1.3"
   "css-minimizer-webpack-plugin>serialize-javascript": ">=7.1.3"
   "sockjs>uuid": ">=11.1.1"
+  # Two more, found by the same audit on 2026-12-01: cross-spawn 7.0.x
+  # (command injection on Windows, reached through execa) and websocket-driver
+  # before 0.8.0 (message corruption from a crafted client message, reached
+  # through sockjs, the docs dev server's websocket). Both sit only under the
+  # docs site. cross-spawn stays on 7.x, the fixed line of the same major.
+  "execa>cross-spawn": ">=7.1.0 <8"
+  "sockjs>websocket-driver": ">=0.8.0"
+  "faye-websocket>websocket-driver": ">=0.8.0"
