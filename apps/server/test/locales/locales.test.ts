@@ -498,9 +498,11 @@ describe("LOCALES_DIR", () => {
 
     const timed = testFs();
     const ticking = await started({ dir, log, fs: timed.fs, refreshMs: 10 });
+    const beforeTick = timed.calls();
     await vi.advanceTimersByTimeAsync(10);
+    // The tick itself started a read (a call is counted as it starts).
+    expect(timed.calls()).toBeGreaterThan(beforeTick);
     await ticking.refresh();
-    expect(timed.calls()).toBeGreaterThan(afterFirstRead);
     ticking.close();
     const atClose = timed.calls();
     await vi.advanceTimersByTimeAsync(50);
@@ -573,8 +575,10 @@ describe("LOCALES_DIR", () => {
     await locales.refresh();
     expect(await locales.available()).toContain("de");
     expect(warnings.filter((w) => w.message === READ_AT_LAST)).toHaveLength(1);
-    // The next tick reads the folder as it is now.
-    await vi.advanceTimersByTimeAsync(25);
+    // The next tick reads the folder as it is now: it starts a read of its own.
+    const beforeTick = disk.calls();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(disk.calls()).toBeGreaterThan(beforeTick);
     await locales.refresh();
     expect(await locales.available()).toContain("it");
   });

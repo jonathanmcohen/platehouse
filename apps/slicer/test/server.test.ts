@@ -1546,9 +1546,16 @@ describe("start-up sandbox check: the lock and the retries", () => {
     defaultSandboxRetryTimer(() => {
       ran += 1;
     }, 20).cancel();
-    await new Promise((r) => setTimeout(r, 100));
-    // the first fired once, and the cancelled one never
-    expect(ran).toBe(1);
+    // A later timer that is not cancelled: Node runs timers in the order they come due,
+    // so if the cancelled one were going to run, it would have run before this one.
+    let ranWhenLaterFired: number | undefined;
+    defaultSandboxRetryTimer(() => {
+      ran += 1;
+      ranWhenLaterFired = ran;
+    }, 40);
+    await waitFor(() => ranWhenLaterFired !== undefined);
+    // the first fired once, the cancelled one never, and the later one once
+    expect(ranWhenLaterFired).toBe(2);
   });
 
   test("close() cancels a pending retry", async () => {
