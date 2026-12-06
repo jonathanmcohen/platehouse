@@ -1511,9 +1511,12 @@ describe("start-up sandbox check: the lock and the retries", () => {
     expect(retries.due.map((d) => d.delayMs)).toEqual([800, 20]);
     expect(lines(lr.runsLog)).toBe(1);
     expect((await healthOf(base)).sandbox.state).toBe("off");
-    const [shell, child] = readFileSync(s.fake.pids, "utf8").trim().split(" ").map(Number);
-    process.kill(shell as number, "SIGKILL");
-    process.kill(child as number, "SIGKILL");
+    const pids = readFileSync(s.fake.pids, "utf8").trim().split(" ").map(Number);
+    // a torn read would give 0, and process.kill(0) signals the test runner's own group
+    if (pids.length !== 2 || !pids.every((pid) => Number.isInteger(pid) && pid > 1)) {
+      throw new Error(`pids.txt did not hold two process ids: ${JSON.stringify(pids)}`);
+    }
+    for (const pid of pids) process.kill(pid, "SIGKILL");
     expect((await slice).status).toBe(200);
     // the lock is freed after the answer is sent
     await waitFor(async () => !(await healthOf(base)).busy);
@@ -1528,11 +1531,16 @@ describe("start-up sandbox check: the lock and the retries", () => {
   test("the default retry timer is unref'd, runs once after its delay, and cancel() stops it", async () => {
     let ran = 0;
     const spy = vi.spyOn(globalThis, "setTimeout");
-    defaultSandboxRetryTimer(() => {
-      ran += 1;
-    }, 20);
-    const handle = spy.mock.results[0]?.value as NodeJS.Timeout;
-    spy.mockRestore();
+    let handle: NodeJS.Timeout;
+    try {
+      const before = spy.mock.results.length;
+      defaultSandboxRetryTimer(() => {
+        ran += 1;
+      }, 20);
+      handle = spy.mock.results[before]?.value as NodeJS.Timeout;
+    } finally {
+      spy.mockRestore();
+    }
     expect(handle.hasRef()).toBe(false);
     await waitFor(() => ran === 1);
     defaultSandboxRetryTimer(() => {
@@ -1557,7 +1565,9 @@ describe("start-up sandbox check: the lock and the retries", () => {
     expect(retries.due[0]?.cancelled).toBe(true);
     // a timer that fired while close() ran still starts no check
     retries.due[0]?.run();
-    // takeJob makes a job folder synchronously, so none means no check started
+    // The proof that no check started: a check makes its job folder synchronously,
+    // before any await, so an empty work folder means none began. The runs count
+    // and the retries length below are extra guards.
     expect(readdirSync(s.workDir)).toEqual([]);
     expect(lines(lr.runsLog)).toBe(1);
     expect(retries.due).toHaveLength(1);
