@@ -31,6 +31,7 @@ import {
 import { MAX_RENDER_OUTPUT_BYTES } from "../src/scad.js";
 import {
   createSlicer,
+  defaultSandboxRetryTimer,
   loadConfig,
   reapOffNotice,
   retryDelayMs,
@@ -1336,6 +1337,26 @@ describe("start-up sandbox check: the lock and the retries", () => {
   const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").length;
   const healthOf = async (base: string) =>
     slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
+  // A retry timer that runs nothing by itself: each retry waits in `due` until
+  // the test calls its run().
+  function heldRetries(): {
+    timer: NonNullable<SlicerConfig["sandboxRetryTimer"]>;
+    due: Array<{ delayMs: number; run: () => void; cancelled: boolean }>;
+  } {
+    const due: Array<{ delayMs: number; run: () => void; cancelled: boolean }> = [];
+    return {
+      due,
+      timer: (run, delayMs) => {
+        const entry = { delayMs, run, cancelled: false };
+        due.push(entry);
+        return {
+          cancel() {
+            entry.cancelled = true;
+          },
+        };
+      },
+    };
+  }
   const routes = (base: string) => [
     () => postSlice(base, sliceable()),
     () => fetch(`${base}/v1/step/glb`, { method: "POST", body: "ISO-10303-21;" }),
@@ -1432,20 +1453,32 @@ describe("start-up sandbox check: the lock and the retries", () => {
   });
 
   test("a check_failed is tried again after the back-off, until a check passes", async () => {
-    const s = setup({ sandboxRetry: { initialMs: 50, maxMs: 100, busyMs: 10 } });
+    const retries = heldRetries();
+    const s = setup({
+      sandboxRetry: { initialMs: 50, maxMs: 100, busyMs: 10 },
+      sandboxRetryTimer: retries.timer,
+    });
     const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "read" });
     const base = await start({ ...s.config, landrunBin: lr.bin });
     expect((await healthOf(base)).sandbox.reason).toBe("check_failed");
     // the first probe case reads, so the check stops after its first run
     expect(lines(lr.runsLog)).toBe(1);
-    // retries at 50 ms, then 100 ms, then every 100 ms: three more checks
-    await waitFor(() => lines(lr.runsLog) >= 4);
+    expect(retries.due.map((d) => d.delayMs)).toEqual([50]);
+    retries.due.at(-1)?.run();
+    await waitFor(() => retries.due.length === 2);
+    expect(lines(lr.runsLog)).toBe(2);
+    retries.due.at(-1)?.run();
+    await waitFor(() => retries.due.length === 3);
+    expect(lines(lr.runsLog)).toBe(3);
+    // the wait doubles, then stays at maxMs
+    expect(retries.due.map((d) => d.delayMs)).toEqual([50, 100, 100]);
     lr.setProbe("blocked");
+    retries.due.at(-1)?.run();
     await waitFor(async () => (await healthOf(base)).sandbox.state === "on");
-    const runs = lines(lr.runsLog);
-    // a pass is final: no more checks
-    await new Promise((r) => setTimeout(r, 250));
-    expect(lines(lr.runsLog)).toBe(runs);
+    // three failed one-run checks, then the passing check's four cases
+    expect(lines(lr.runsLog)).toBe(7);
+    // a pass is final: it scheduled no retry
+    expect(retries.due).toHaveLength(3);
   });
 
   test("the retry delays are 60 s, doubling up to 900 s, and a busy lock is tried again after 5 s", () => {
@@ -1456,39 +1489,78 @@ describe("start-up sandbox check: the lock and the retries", () => {
   });
 
   test("a retry that falls due while a job holds the lock waits for it, then runs", async () => {
+    const retries = heldRetries();
     const s = setup(
       {
-        sliceTimeoutSeconds: 2,
         allowUnsandboxed: true,
         sandboxRetry: { initialMs: 800, maxMs: 800, busyMs: 20 },
+        sandboxRetryTimer: retries.timer,
       },
       { kind: "sleep" },
     );
     const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "other" });
     const base = await start({ ...s.config, landrunBin: lr.bin });
     expect(lines(lr.runsLog)).toBe(1);
-    // an unsandboxed slice takes the lock and holds it to its 1 s cap
+    expect(retries.due.map((d) => d.delayMs)).toEqual([800]);
+    // an unsandboxed slice takes the lock and holds it until the test ends its Orca
     const slice = postSlice(base, sliceable());
     await waitForFile(s.fake.pids);
     lr.setProbe("blocked");
-    await new Promise((r) => setTimeout(r, 1200));
-    // the retry fell due meanwhile, and did not run
+    // the retry falls due while the slice holds the lock, and does not run
+    retries.due[0]?.run();
+    expect(retries.due.map((d) => d.delayMs)).toEqual([800, 20]);
     expect(lines(lr.runsLog)).toBe(1);
     expect((await healthOf(base)).sandbox.state).toBe("off");
+    const [shell, child] = readFileSync(s.fake.pids, "utf8").trim().split(" ").map(Number);
+    process.kill(shell as number, "SIGKILL");
+    process.kill(child as number, "SIGKILL");
     expect((await slice).status).toBe(200);
+    // the lock is freed after the answer is sent
+    await waitFor(async () => !(await healthOf(base)).busy);
+    retries.due[1]?.run();
     await waitFor(async () => (await healthOf(base)).sandbox.state === "on");
     // the failed check's one run, then the passing check's four cases
     expect(lines(lr.runsLog)).toBe(5);
+    // a pass schedules nothing
+    expect(retries.due).toHaveLength(2);
   }, 15_000);
 
+  test("the default retry timer is unref'd, runs once after its delay, and cancel() stops it", async () => {
+    let ran = 0;
+    const spy = vi.spyOn(globalThis, "setTimeout");
+    defaultSandboxRetryTimer(() => {
+      ran += 1;
+    }, 20);
+    const handle = spy.mock.results[0]?.value as NodeJS.Timeout;
+    spy.mockRestore();
+    expect(handle.hasRef()).toBe(false);
+    await waitFor(() => ran === 1);
+    defaultSandboxRetryTimer(() => {
+      ran += 1;
+    }, 20).cancel();
+    await new Promise((r) => setTimeout(r, 100));
+    // the first fired once, and the cancelled one never
+    expect(ran).toBe(1);
+  });
+
   test("close() cancels a pending retry", async () => {
-    const s = setup({ sandboxRetry: { initialMs: 60, maxMs: 60, busyMs: 20 } });
+    const retries = heldRetries();
+    const s = setup({
+      sandboxRetry: { initialMs: 60, maxMs: 60, busyMs: 20 },
+      sandboxRetryTimer: retries.timer,
+    });
     const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "other" });
     await start({ ...s.config, landrunBin: lr.bin });
     expect(lines(lr.runsLog)).toBe(1);
+    expect(retries.due.map((d) => d.delayMs)).toEqual([60]);
     await running.pop()?.close();
-    await new Promise((r) => setTimeout(r, 300));
+    expect(retries.due[0]?.cancelled).toBe(true);
+    // a timer that fired while close() ran still starts no check
+    retries.due[0]?.run();
+    // takeJob makes a job folder synchronously, so none means no check started
+    expect(readdirSync(s.workDir)).toEqual([]);
     expect(lines(lr.runsLog)).toBe(1);
+    expect(retries.due).toHaveLength(1);
   });
 
   test("close() while the check runs stops it, leaves no folder and starts no retry", async () => {
