@@ -7,10 +7,10 @@
     "test": "vitest run --root ../.. --project unit apps/server"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1172.0",
-    "@aws-sdk/lib-storage": "3.1172.0",
+    "@aws-sdk/client-s3": "3.1183.0",
+    "@aws-sdk/lib-storage": "3.1183.0",
     "@fastify/cookie": "11.1.5",
-    "@fastify/static": "10.1.11",
+    "@fastify/static": "10.1.12",
     "@fastify/swagger": "9.9.5",
     "@platehouse/i18n": "workspace:*",
     "@platehouse/makerworld": "workspace:*",
@@ -20,16 +20,16 @@
     "@tus/server": "2.4.7",
     "fastify": "5.12.8",
     "kysely": "0.29.9",
-    "openid-client": "6.9.0",
+    "openid-client": "6.9.1",
     "pg": "8.23.1",
-    "pg-boss": "12.38.2",
+    "pg-boss": "12.40.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@testcontainers/postgresql": "12.2.1",
+    "@testcontainers/postgresql": "12.2.2",
     "@types/pg": "8.23.1",
-    "jose": "6.2.18",
-    "testcontainers": "12.2.1",
+    "jose": "6.2.19",
+    "testcontainers": "12.2.2",
     "tus-js-client": "4.3.1"
   }
 }
