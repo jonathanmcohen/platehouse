@@ -21,7 +21,7 @@
 name: platehouse-e2e
 
 x-node: &node
-  image: node:26.13.0-trixie-slim
+  image: node:26.14.0-trixie-slim
   working_dir: /repo
   volumes:
     - ..:/repo:ro

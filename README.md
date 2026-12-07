@@ -74,7 +74,7 @@ Platehouse is at 0.1.x: early releases. See [CHANGELOG.md](CHANGELOG.md) and the
 
 ## Contributing
 
-You need Node 26.13.0, the version in `.node-version`, and pnpm 12.18.0, the version in the
+You need Node 26.14.0, the version in `.node-version`, and pnpm 12.18.0, the version in the
 `packageManager` field of `package.json`. Node 26 ships without corepack, so install pnpm
 yourself, for example with `npm install -g pnpm@12.18.0`.
 

@@ -29,9 +29,9 @@
 #   docker run --read-only --tmpfs /work:rw,noexec,nosuid,nodev,size=1g,mode=1777 \
 #     --cpus 4 --memory 4g --cap-drop ALL --security-opt no-new-privileges:true ...
 
-# ubuntu:24.04, multi-arch index digest read from Docker Hub on 2026-11-07
-# (amd64 manifest sha256:78d4744ead1f5b19b04d0df558ab182a5300903900755e515b2ca4d10eb2044d).
-ARG BASE=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+# ubuntu:24.04, multi-arch index digest read from Docker Hub on 2026-12-07
+# by the base-images workflow.
+ARG BASE=ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 # Ubuntu snapshot every apt package is installed from, as in the gate: each
 # stage first installs ca-certificates and openssl pinned to their noble
@@ -152,10 +152,10 @@ RUN source /usr/local/lib/fetch.sh \
  && fetch "$LANDRUN_URL" /opt/landrun "$LANDRUN_SHA256" \
  && chmod 0755 /opt/landrun
 
-# Node.js 26.13.0, linux x64. It links libatomic.so.1 (installed above; the
+# Node.js 26.14.0, linux x64. It links libatomic.so.1 (installed above; the
 # gate's run 2 died without it), checked before Node first runs.
-ARG NODE_URL=https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz
-ARG NODE_SHA256=d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997
+ARG NODE_URL=https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz
+ARG NODE_SHA256=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 RUN source /usr/local/lib/fetch.sh \
  && fetch "$NODE_URL" node.tar.xz "$NODE_SHA256" \
  && mkdir /opt/node \
@@ -164,7 +164,7 @@ RUN source /usr/local/lib/fetch.sh \
 COPY apps/slicer/docker/check-libs.sh /usr/local/lib/check-libs.sh
 RUN source /usr/local/lib/need.sh \
  && bash /usr/local/lib/check-libs.sh /opt/node/bin/node \
- && need "$(/opt/node/bin/node --version)" = v26.13.0
+ && need "$(/opt/node/bin/node --version)" = v26.14.0
 
 # pnpm 12.18.0 (the workspace's packageManager), from the npm registry
 # tarball. Only the build stage uses it.
@@ -251,7 +251,7 @@ RUN source /usr/local/lib/need.sh \
  && bash /usr/local/lib/check-libs.sh /opt/orca/bin/orca-slicer /opt/orca/lib/orca-runtime:/opt/orca/bin \
  && bash /usr/local/lib/check-libs.sh /opt/openscad/usr/bin/openscad \
  && bash /usr/local/lib/check-libs.sh /opt/node/bin/node \
- && need "$(node --version)" = v26.13.0 \
+ && need "$(node --version)" = v26.14.0 \
  && need -x /usr/local/bin/landrun \
  && need -x /usr/bin/tini \
  && need -f /opt/platehouse/app/apps/slicer/dist/src/server.js \
