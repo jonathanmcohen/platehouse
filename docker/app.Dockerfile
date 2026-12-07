@@ -1,6 +1,6 @@
 # Platehouse app image, with a healthcheck: the Fastify
 # server (apps/server) with the built web app (apps/web/dist) beside it, on
-# node:26.13.0-trixie-slim, run as the image's non-root node user.
+# node:26.14.0-trixie-slim, run as the image's non-root node user.
 #
 # Build context: the repository root. Only what this file copies goes in
 # (docker/app.Dockerfile.dockerignore, which BuildKit reads beside this file).
@@ -33,11 +33,9 @@
 # INBOX_DIR and TMP_DIR default to /data/inbox and /data/tmp, which exist in
 # the image owned by the node user, for a run without the bind mounts.
 
-# node:26.13.0-trixie-slim, multi-arch index digest read from Docker Hub on
-# 2026-11-13 (last updated 2026-11-05; amd64 manifest
-# sha256:6f3406bb40734a2cbe3c78c3a5d9a467113b41b7a4c653a8d0534a276c67afdf,
-# arm64 sha256:09d555867f72716747921204358450bf0cd9799f293541927fbdf97ce9aee750).
-ARG BASE=node:26.13.0-trixie-slim@sha256:5adad64f9a1fca2d51972caa65983634c8a774eb300d72b20f7f2a0f60368072
+# node:26.14.0-trixie-slim, multi-arch index digest read from Docker Hub on 2026-12-07
+# by the base-images workflow.
+ARG BASE=node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 
 # ---------------------------------------------------------------- build
 FROM ${BASE} AS build
@@ -54,7 +52,7 @@ RUN mkdir /opt/pnpm \
  && printf '#!/bin/sh\nexec node /opt/pnpm/bin/pnpm.mjs "$@"\n' > /usr/local/bin/pnpm \
  && chmod 0755 /usr/local/bin/pnpm \
  && test "$(pnpm --version)" = 12.18.0 \
- && test "$(node --version)" = v26.13.0
+ && test "$(node --version)" = v26.14.0
 
 ENV npm_config_store_dir=/root/.pnpm-store
 WORKDIR /src
