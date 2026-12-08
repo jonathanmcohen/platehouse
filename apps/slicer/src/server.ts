@@ -172,6 +172,11 @@ export interface SlicerConfig {
   /** The start-up check's retry delays; tests shorten them. Default SANDBOX_RETRY. */
   sandboxRetry?: SandboxRetry;
   /**
+   * Schedules the start-up check's next retry; tests pass one that they fire
+   * by hand. Default defaultSandboxRetryTimer.
+   */
+  sandboxRetryTimer?: (run: () => void, delayMs: number) => { cancel(): void };
+  /**
    * Kill the processes left behind once a job is released (reapLeftovers
    * in sandbox.ts, issue #153). loadConfig turns it on only where the
    * server runs under tini as in the image (runsUnderTini), never on a host
@@ -205,6 +210,17 @@ export const SANDBOX_RETRY: SandboxRetry = Object.freeze({
 /** The wait before the retry that follows the `failures`-th check_failed (1 for the first). */
 export function retryDelayMs(failures: number, retry: SandboxRetry = SANDBOX_RETRY): number {
   return Math.min(retry.initialMs * 2 ** Math.max(0, failures - 1), retry.maxMs);
+}
+
+/**
+ * The start-up check's retry timer: runs `run` once after `delayMs`. It is
+ * unref'd, so a pending retry never keeps the process alive, and cancel()
+ * stops it.
+ */
+export function defaultSandboxRetryTimer(run: () => void, delayMs: number): { cancel(): void } {
+  const timer = setTimeout(run, delayMs);
+  timer.unref();
+  return { cancel: () => clearTimeout(timer) };
 }
 
 /**
@@ -772,8 +788,9 @@ export function createSlicer(config: SlicerConfig): Slicer {
     allowUnsandboxed: config.allowUnsandboxed,
   };
   const retry = config.sandboxRetry ?? SANDBOX_RETRY;
+  const retryAfter = config.sandboxRetryTimer ?? defaultSandboxRetryTimer;
   let closed = false;
-  let retryTimer: NodeJS.Timeout | null = null;
+  let retryTimer: { cancel(): void } | null = null;
   let checkFailures = 0;
   let sandboxCheck: Promise<void> = Promise.resolve();
 
@@ -835,11 +852,10 @@ export function createSlicer(config: SlicerConfig): Slicer {
 
   const scheduleSandboxCheck = (delayMs: number): void => {
     if (closed) return;
-    retryTimer = setTimeout(() => {
+    retryTimer = retryAfter(() => {
       retryTimer = null;
       startSandboxCheck();
     }, delayMs);
-    retryTimer.unref();
   };
 
   const recordSandboxCheck = (result: SandboxCheck): void => {
@@ -1338,7 +1354,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
     server,
     close: async () => {
       closed = true;
-      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer?.cancel();
       retryTimer = null;
       for (const kill of running) kill();
       running.clear();

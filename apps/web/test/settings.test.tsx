@@ -3475,6 +3475,13 @@ describe("deleting a tag or a collection", () => {
   });
 
   test("a modifier-click on a row link is left to the browser: the view does not swap", async () => {
+    // jsdom cannot open a link in a new tab and logs that it cannot navigate, so
+    // the test cancels the click itself, after checking the app left it alone.
+    const seen: boolean[] = [];
+    const listener = (event: Event) => {
+      seen.push(event.defaultPrevented);
+      event.preventDefault();
+    };
     for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { button: 1 }]) {
       await act(async () => root.unmount());
       root = createRoot(container);
@@ -3486,9 +3493,14 @@ describe("deleting a tag or a collection", () => {
         </>,
       );
       const row = link("PLA");
-      await act(async () => {
-        row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
-      });
+      window.addEventListener("click", listener);
+      try {
+        await act(async () => {
+          row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+        });
+      } finally {
+        window.removeEventListener("click", listener);
+      }
       // The page stays on the list; a later move by other means is not a swap
       // the link asked for, so focus is not pulled to the new heading.
       expect(document.querySelector("h1")?.textContent).toBe("Tags");
@@ -3496,6 +3508,7 @@ describe("deleting a tag or a collection", () => {
       expect(document.querySelector("h2")?.textContent).toBe("PLA");
       expect(document.activeElement).toBe(document.body);
     }
+    expect(seen).toEqual([false, false, false, false]);
   });
 
   test("a plain click on a row link still moves focus to the new heading", async () => {
