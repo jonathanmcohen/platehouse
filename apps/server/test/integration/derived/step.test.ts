@@ -1345,11 +1345,16 @@ describe("a STEP conversion's job expiry", () => {
     });
   }
 
-  /** Takes the file's one held conversion off the queue and runs it as its first attempt. */
+  /**
+   * Takes the file's one held conversion off the queue and runs it, as its
+   * first attempt and with the priority it was sent with unless attempt says
+   * otherwise.
+   */
   async function runHeldConversion(
     fileId: string,
     derived: Derived,
     sentExpiry: number = CONVERT_EXPIRE_SECONDS,
+    attempt: { retryCount?: number; priority?: number } = {},
   ) {
     const held = (await env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId } })).filter(
       (j) => j.state === "created",
@@ -1362,10 +1367,10 @@ describe("a STEP conversion's job expiry", () => {
     expect(job.expireInSeconds, "expiry pg-boss kept for the held job").toBe(sentExpiry);
     await env.boss.cancel(QUEUE.slicer, job.id);
     return derived.runJob(job.data, {
-      retryCount: 0,
+      retryCount: attempt.retryCount ?? 0,
       retryLimit: job.retryLimit,
       expireInSeconds: job.expireInSeconds,
-      priority: job.priority,
+      priority: attempt.priority ?? job.priority,
     });
   }
 
@@ -1456,7 +1461,10 @@ describe("a STEP conversion's job expiry", () => {
     limits = larger;
     env.stub.renders.reset();
     expect(
-      await runHeldConversion(fileId, derived, convertExpireSeconds(defaultTimeouts(5))),
+      await runHeldConversion(fileId, derived, convertExpireSeconds(defaultTimeouts(5)), {
+        retryCount: 1,
+        priority: 7,
+      }),
     ).toEqual({ status: "requeued", reason: "expiry_raised" });
     expect(
       sent.map((s) => [s.kind, s.options.expireInSeconds]),
@@ -1469,6 +1477,12 @@ describe("a STEP conversion's job expiry", () => {
       env.stub.renders.callsTo("/v1/step/glb"),
       "STEP requests the slicer stub saw",
     ).toHaveLength(0);
+    // The retry it had used stays used, and it keeps the priority it ran with.
+    expect(sent[0]?.options.retryLimit, "retries of the first send").toBe(SLICER_RETRY.retryLimit);
+    expect(sent[1]?.options, "options of the second send").toMatchObject({
+      retryLimit: SLICER_RETRY.retryLimit - 1,
+      priority: 7,
+    });
     // Leave no held job behind for the next test.
     for (const job of await env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId } })) {
       if (job.state === "created") await env.boss.cancel(QUEUE.slicer, job.id);
