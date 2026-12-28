@@ -162,7 +162,11 @@ export function createLicenceFill(deps: {
         for (;;) {
           const page = await store.licenceCandidates(after, batch);
           for (const { modelId } of page) {
-            if (signal?.aborted || lost.aborted) return RECONVERT_PAUSED;
+            if (lost.aborted) {
+              log("platehouse: MakerWorld licence fill: lost its lease; stopping");
+              return RECONVERT_PAUSED;
+            }
+            if (signal?.aborted) return RECONVERT_PAUSED;
             const files = await store.sourceFiles(modelId);
             let found: Found;
             try {

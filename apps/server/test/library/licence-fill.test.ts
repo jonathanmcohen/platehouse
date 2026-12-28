@@ -210,10 +210,11 @@ describe("createLicenceFill", () => {
     const files = Object.fromEntries(ids.map((id, i) => [id, [file(`f${i}`)]]));
     const mem = memoryStore(ids, files);
     const ctl = new AbortController();
-    const { run } = fill(mem, reader({ f0: "BY", f1: "BY" }).readLicence);
+    const { run, lines } = fill(mem, reader({ f0: "BY", f1: "BY" }).readLicence);
     ctl.abort();
     expect(await run.run(() => false, ctl.signal)).toBe(RECONVERT_PAUSED);
     expect(mem.progress.size).toBe(0);
+    expect(lines.join("\n")).not.toContain("lost its lease");
   });
 
   test("stops when it loses its lease", async () => {
@@ -228,6 +229,18 @@ describe("createLicenceFill", () => {
     expect(await run.run()).toBe(RECONVERT_PAUSED);
     expect(mem.progress.get(LICENCE_STEP)).toMatchObject({ checked: 1, after: model(1) });
     expect(lines.join("\n")).toContain("lost its lease; stopping");
+  });
+
+  test("a lease lost before a model is started stops before reading it, and says so", async () => {
+    const ids = [model(1), model(2)];
+    const files = Object.fromEntries(ids.map((id, i) => [id, [file(`f${i}`)]]));
+    const mem = memoryStore(ids, files);
+    mem.loseLease();
+    const { readLicence } = reader({ f0: "BY", f1: "BY" });
+    const { run, lines } = fill(mem, readLicence);
+    expect(await run.run()).toBe(RECONVERT_PAUSED);
+    expect(readLicence).not.toHaveBeenCalled();
+    expect(lines).toContain("platehouse: MakerWorld licence fill: lost its lease; stopping");
   });
 
   test("rethrows a store outage", async () => {
