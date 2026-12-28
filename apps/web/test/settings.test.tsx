@@ -1575,6 +1575,7 @@ describe("the settings page", () => {
     expect(signOutStatus()).toBe("");
     const alert = document.querySelector("[data-sign-out-refused]");
     expect(alert?.textContent).toContain("sign in again");
+    expect(alert?.textContent).toContain("No session was ended and no API token was revoked.");
     expect(link("Sign in again").getAttribute("href")).toBe("/auth/login?next=/settings");
   });
 
@@ -1810,9 +1811,11 @@ describe("the settings page", () => {
     expect(second.checked).toBe(false);
     expect(boxes[0]?.id).not.toBe(second.id);
     const label = (dialog() as HTMLElement).querySelector(`label[for="${second.id}"]`);
-    expect(label?.textContent).toBe(
-      "Also revoke the 2 API tokens made by an unknown user (made before Platehouse 0.1.1; any member may have made them, so a shared script may stop working)",
+    expect(label?.textContent).toBe("Also revoke the 2 API tokens made by an unknown user");
+    expect(description(second)).toBe(
+      "Made before Platehouse 0.1.1. Any member may have made them, so a shared script may stop working.",
     );
+    expect(boxes[0]?.hasAttribute("aria-describedby")).toBe(false);
     await click(second);
     expect(second.checked).toBe(true);
     await click(button("Cancel", dialog() as HTMLElement));
@@ -1821,6 +1824,100 @@ describe("the settings page", () => {
       'input[type="checkbox"]',
     );
     expect(again[1]?.checked).toBe(false);
+  });
+
+  test("with one unknown token the note says it", async () => {
+    state.unknownTokens = 1;
+    await show("/settings", <SettingsPage />);
+    await click(button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere"));
+    const boxes = (dialog() as HTMLElement).querySelectorAll('input[type="checkbox"]');
+    expect(description(boxes[1] ?? null)).toBe(
+      "Made before Platehouse 0.1.1. Any member may have made it, so a shared script may stop working.",
+    );
+  });
+
+  test("Cancel puts focus back on the person's Sign out button", async () => {
+    await show("/settings", <SettingsPage />);
+    const open = button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere");
+    await click(open);
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(open);
+  });
+
+  test("a refused Sign out puts focus on the refusal, which says nothing was changed", async () => {
+    state.signInRequired = true;
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    await show("/settings", <SettingsPage />);
+    await click(button("Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere"));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    const refusal = document.querySelector<HTMLElement>("[data-sign-out-refused]");
+    expect(refusal).not.toBeNull();
+    expect(document.activeElement).toBe(refusal);
+    expect(refusal?.tabIndex).toBe(-1);
+    expect(refusal?.getAttribute("role")).toBeNull();
+    expect(refusal?.textContent).toBe(
+      "To sign someone else out everywhere, sign in again first. Platehouse checks that you are still allowed in when you sign in. No session was ended and no API token was revoked. Sign in again",
+    );
+  });
+
+  test("with a refusal on screen, Cancel and a second refusal still put focus in the right place", async () => {
+    state.signInRequired = true;
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    const refusal = () => document.querySelector("[data-sign-out-refused]");
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(refusal()).not.toBeNull();
+
+    await click(button(gone));
+    expect(refusal()).not.toBeNull();
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+
+    // A failure that is not a refusal stays in the dialog.
+    failing.add("POST /app/api/users/sign-out");
+    await click(button(gone));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()?.querySelector('[role="alert"]')).not.toBeNull();
+    failing.delete("POST /app/api/users/sign-out");
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+
+    await click(button(gone));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(refusal()).not.toBeNull();
+    expect(document.activeElement).toBe(refusal());
+  });
+
+  test("a successful sign-out puts focus on the section heading", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    await show("/settings", <SettingsPage />);
+    await click(button("Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere"));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    const at = document.activeElement;
+    expect(at?.tagName).toBe("H2");
+    expect(at?.textContent).toBe("Sign out everywhere");
   });
 
   test("Sign out everywhere sends revokeUnknownTokens false when the second box is not ticked", async () => {
@@ -1973,7 +2070,7 @@ describe("the settings page", () => {
     });
     const alert = document.querySelector("[data-sign-out-refused]");
     expect(alert?.textContent).toContain(
-      "To revoke tokens made by an unknown user, sign in again first.",
+      "To revoke tokens made by an unknown user, sign in again first. No session was ended and no API token was revoked.",
     );
     expect(link("Sign in again").getAttribute("href")).toBe("/auth/login?next=/settings");
     expect(signOutStatus()).toBe("");

@@ -176,6 +176,19 @@
   margin: 0;
 }
 
+/* A checkbox with its label, and a note under it, wrapping beside the box. */
+.ph-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ph-check > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
 /* The new token, shown once: easy to select whole. */
 .ph-token-value {
   display: block;

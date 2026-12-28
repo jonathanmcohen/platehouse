@@ -28,6 +28,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - The upload dialog now keeps Tab and Shift+Tab inside it, like the other dialogs ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - More tags no longer announces "expanded" or "collapsed"; its label already says which ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - The server's render code and its inbox watcher are split into smaller files, and their design notes moved to a README beside the code. Nothing they do changes ([#419](https://github.com/jonathanmcohen/platehouse/issues/419), [#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- Sign out everywhere's second box has a short label, with its warning as a note beside the box, and the text of both boxes wraps beside them when zoomed in. A refused sign-out says that no session was ended and no API token was revoked, and takes focus; Cancel puts focus back on that person's Sign out button. Each confirmation dialog is described by its message, so a screen reader reads it on opening ([#513](https://github.com/jonathanmcohen/platehouse/issues/513)).
 
 ### Fixed
 
