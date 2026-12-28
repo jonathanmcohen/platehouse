@@ -177,6 +177,12 @@ let parked: Array<() => void> | null = null;
  * before Empty trash's answer can arrive after it.
  */
 let parkedTrash: Array<() => void> | null = null;
+/**
+ * When set, Empty trash's 202 carries these fields in place of its time: the
+ * server leaves the time out when it cannot read it, and another version of
+ * the server could send something that is not a time.
+ */
+let emptyAnswerAt: Record<string, unknown> | null = null;
 /** Every token value the fake handed out. */
 const issued: string[] = [];
 
@@ -455,7 +461,7 @@ async function fakeApi(input: RequestInfo | URL, init: RequestInit = {}): Promis
     state.trash = state.trash.map((m) => (asked.includes(m) ? { ...m, purgeStarted: true } : m));
     if (asked.length > 0) emptying = true;
     state.now = new Date(Date.parse(state.now) + 1000).toISOString();
-    return json(202, { queued: asked.length, at: state.now });
+    return json(202, { queued: asked.length, ...(emptyAnswerAt ?? { at: state.now }) });
   }
   if (method === "POST" && seg[0] === "trash" && seg[2] === "restore") {
     if (!state.trash.some((m) => m.id === seg[1])) return json(404, { error: "not_found" });
@@ -648,6 +654,7 @@ beforeEach(() => {
   slicerDown = false;
   parked = null;
   parkedTrash = null;
+  emptyAnswerAt = null;
   vi.stubGlobal("fetch", vi.fn(fakeApi));
   dialogs = {
     confirm: vi.spyOn(window, "confirm").mockImplementation(() => true),
@@ -2363,7 +2370,7 @@ describe("the trash", () => {
       expect(text()).not.toContain("Broken clip");
     });
 
-    test("a page opened while the job runs shows it without taking focus, and ends with the right counts", async () => {
+    test("a page opened while the job runs shows it without taking focus, and ends saying it has finished", async () => {
       state.trash = state.trash.map((m) => ({ ...m, purgeStarted: true }));
       emptying = true;
       await show("/trash", <TrashPage />);
@@ -2377,9 +2384,50 @@ describe("the trash", () => {
       recorded.stop();
       expect(recorded.seen).toEqual([
         EMPTYING,
-        "Deleted 1 model for good. 1 model could not be deleted and stays in the trash; the next purge tries again.",
+        "Empty trash has finished. 1 model could not be deleted and stays in the trash; the next purge tries again.",
       ]);
       expect(document.activeElement).toBe(document.body);
+    });
+
+    test("a page opened after part of the job ran does not count models it never saw", async () => {
+      // Three were marked; the job has already deleted two.
+      state.trash = trashOf(3)
+        .map((m) => ({ ...m, purgeStarted: true }))
+        .slice(2);
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Empty trash has finished.");
+      expect(text()).not.toContain("Deleted");
+    });
+
+    test("the page that started Empty trash keeps its count after a page change", async () => {
+      state.trash = trashOf(101);
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      await click(pageLink(2));
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 101 models for good.");
+    });
+
+    test.each<[string, Record<string, unknown>]>([
+      ["missing", {}],
+      ["not a date", { at: "soon" }],
+      ["null", { at: null }],
+      ["a number", { at: 1764000000000 }],
+    ])("a 202 whose time is %s still ends the job and stops reading", async (_, answerAt) => {
+      emptyAnswerAt = answerAt;
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 2 models for good.");
+      const after = reads();
+      await pollOnce();
+      await pollOnce();
+      expect(reads()).toBe(after);
     });
 
     test("a listing read before Empty trash answered, arriving after it, does not end the job", async () => {

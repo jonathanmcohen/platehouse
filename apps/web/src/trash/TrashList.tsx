@@ -11,15 +11,20 @@
 // in a background job. A model that is marked cannot be restored, and says
 // so. While the page follows the job it reads the listing again every few
 // seconds, but not in a hidden tab, and the status line is written twice:
-// once when the job is seen ("Emptying the trash"), once when it ends, with
-// how many were deleted and, when some could not be, how many stay for the
-// next purge. Only a listing read at or after the server's time in the 202
-// can end the job: one read before it can arrive after the answer, and
-// would say no job is running. The page goes on reading while it follows
+// once when the job is seen ("Emptying the trash"), once when it ends. The
+// page that sent Empty trash ends with how many were deleted. A page that
+// only saw the job, such as one opened while it ran, cannot know how many
+// went before it looked, so it ends with "Empty trash has finished.", and it
+// takes no focus. Either adds, when some could not be deleted, how many stay
+// for the next purge. Only a listing read at or after the server's time in
+// the 202 can end the job: one read before it can arrive after the answer,
+// and would say no job is running. When the 202 has no usable time (the
+// server leaves it out when it cannot read it), the first listing that shows
+// no job ends it. That can be a listing read just before the answer, which
+// ends it early: a known limit. The page goes on reading while it follows
 // the job, even when the read right after the answer fails. When Empty trash
 // marked nothing (everything listed had left the trash meanwhile) the page
-// says so, follows no job and reads the list once. A page opened mid-job
-// writes the same two lines, without taking focus. After a click, focus goes
+// says so, follows no job and reads the list once. After a click, focus goes
 // to the status line rather than back to the button, which has nothing left
 // to do. No button here takes the disabled attribute, which would push a
 // focused button's focus to the page body: Empty trash with nothing in the
@@ -81,6 +86,11 @@ interface TrashListing {
 /** How often the listing is read again while an Empty trash job runs. */
 export const EMPTYING_POLL_MS = 3000;
 
+/** The time in Empty trash's answer, or null when it is missing or not a time. */
+function usableTime(at: unknown): string | null {
+  return typeof at === "string" && Number.isFinite(Date.parse(at)) ? at : null;
+}
+
 /**
  * pageParam names the address parameter that holds the page: "page" on the
  * trash's own page, another where the page shares its address (Settings).
@@ -133,16 +143,22 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
    * The Empty trash job this page is following: how many models were marked
    * when it began and, after this page's own Empty trash, the server's time
    * after the marks committed (since), before which a listing cannot end
-   * the job. Null when none is followed.
+   * the job; since is null when that time is not known. own is true only
+   * when this page's Empty trash started the job: only then is start the
+   * whole count. Null when none is followed.
    */
-  const [following, setFollowing] = useState<{ start: number; since: string | null } | null>(null);
+  const [following, setFollowing] = useState<{
+    start: number;
+    since: string | null;
+    own: boolean;
+  } | null>(null);
   // Runs once per arrival of data; following and t are read as they are then.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per arrival of data.
   useEffect(() => {
     if (arrived === undefined) return;
     if (arrived.emptying && following === null) {
       // A page opened mid-job (or another tab's click): say so, and leave focus be.
-      setFollowing({ start: arrived.purging, since: null });
+      setFollowing({ start: arrived.purging, since: null, own: false });
       setStatus(t("trash.emptying"));
     } else if (
       !arrived.emptying &&
@@ -150,9 +166,11 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
       (following.since === null || Date.parse(arrived.readAt) >= Date.parse(following.since))
     ) {
       const left = arrived.purging;
-      const deleted = deletedSentence(Math.max(0, following.start - left), i18n);
+      const ended = following.own
+        ? deletedSentence(Math.max(0, following.start - left), i18n)
+        : t("trash.emptyFinished");
       setFollowing(null);
-      setStatus(left > 0 ? `${deleted} ${t("trash.incomplete", { count: left })}` : deleted);
+      setStatus(left > 0 ? `${ended} ${t("trash.incomplete", { count: left })}` : ended);
     }
     if (pagerFollowed.current) {
       pagerFollowed.current = false;
@@ -226,7 +244,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   async function emptyTrash() {
     if (asking === null) return;
     setStatus("");
-    const answer = await appApi<{ queued: number; at: string }>("POST", "/trash/empty", {
+    const answer = await appApi<{ queued: number; at?: unknown }>("POST", "/trash/empty", {
       cutoff: asking.cutoff,
     });
     // The status line takes focus: Empty trash has nothing left to do.
@@ -237,7 +255,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
       setStatus(t("trash.nothingDeleted"));
     } else {
       // The server has marked the models and queued the job; the page follows it.
-      setFollowing({ start: answer.queued, since: answer.at });
+      setFollowing({ start: answer.queued, since: usableTime(answer.at), own: true });
       setStatus(t("trash.emptying"));
     }
     trash.reload();
