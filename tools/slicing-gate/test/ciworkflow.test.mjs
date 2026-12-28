@@ -2297,7 +2297,7 @@ const suiteReport = (digestStatus) => {
   }
   return {
     numTotalTests: assertions.length,
-    numPendingTests: assertions.filter((a) => a.status === "pending").length,
+    numPendingTests: assertions.filter((a) => a.status === "skipped").length,
     numTodoTests: 0,
     testResults: [{ assertionResults: assertions }],
   };
@@ -2310,7 +2310,7 @@ const DIGEST_SKIPPED =
 
 for (const [name, digestStatus, expected] of [
   ["warns when the filament-digest test is missing from the report", null, [DIGEST_MISSING]],
-  ["warns that the filament-digest test was skipped when it was", "pending", [DIGEST_SKIPPED]],
+  ["warns that the filament-digest test was skipped when it was", "skipped", [DIGEST_SKIPPED]],
   ["prints no filament warning when the digest test passed", "passed", []],
 ]) {
   test(`slicer-image: the suite step ${name}`, () => {

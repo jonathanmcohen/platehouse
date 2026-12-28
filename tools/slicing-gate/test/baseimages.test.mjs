@@ -677,7 +677,7 @@ test("RELEASING.md says how the Node release keys are moved", () => {
   );
   assert.ok(section.includes("could not check, it says so in the log and summary too"), "the weekly check that could not check");
   assert.ok(
-    section.includes("A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated as below. Then close any such pull request that is already open, run base-images again, and merge only a pull request that is opened after that."),
+    section.includes("A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated as below. Once the rotation is merged, close any such pull request that is already open, start a new base-images run by hand from `main` (not GitHub's Re-run, which uses the old commit and so the old ring), and merge only a pull request opened by that run or a later one."),
     "what a moved keyring can mean",
   );
   // The rotation steps, in this order, each on one line.
@@ -1227,7 +1227,7 @@ test("base-images resolve: a list that does not verify fails, with nothing hande
 // "other", a keyring that is not the pinned one.
 const KEYRING_STEP = "Has Node's release keyring moved";
 const KEYRING_NOTE =
-  'Node\'s active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated. Then close any that is already open, run base-images again, and merge only one opened after that: follow RELEASING.md, "Node release keys".';
+  'Node\'s active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated. Once the rotation is merged, close any that is already open, start a new base-images run by hand from main (not Re-run, which uses the old ring), and merge only one opened by that run or a later one: follow RELEASING.md, "Node release keys".';
 const keyringRun = (env = {}, script = scriptPinnedToFixture(), stubs = []) =>
   runStep("refresh", KEYRING_STEP, {
     stubs: [...RESOLVE_STUBS, ...stubs],
@@ -1478,7 +1478,7 @@ test("base-images pr: a branch already holding the change is not pushed, and its
   assert.match(r.log, /already holds this change on this main; nothing is pushed/);
 });
 
-// The rule after a key rotation counts on this: close the old one, run again.
+// The rule after a key rotation counts on this: close the old one, start a new run.
 test("base-images pr: a branch already holding the change, its pull request closed, gets a new one", () => {
   const r = prRun({ REMOTE: "a".repeat(40), SAME_TREE: "1", EXISTING: "" });
   assert.equal(r.status, 0, r.log);
