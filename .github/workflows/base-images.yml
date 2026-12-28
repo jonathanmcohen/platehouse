@@ -28,7 +28,13 @@
 # found exactly one good signature by a key in a pinned fingerprint list
 # (NODE_RELEASE_KEYS_COMMIT, NODE_RELEASE_KEYRING_SHA256 and
 # NODE_RELEASE_KEY_FINGERPRINTS in the script; RELEASING.md, "Node release
-# keys"). Any other list fails the run. The files that hold
+# keys"). Any other list fails the run. Every run also compares that keyring on
+# the main branch of nodejs/release-keys with the pinned one: when it has
+# moved, the run warns in its log and its summary, and in the bot pull request
+# when it opens one; when it could not check, it says so in the log and the
+# summary too. Either way it opens nothing for it and goes on. A key may have
+# been removed because it was compromised, so a pull request that moves Node
+# must not be merged until the ring is rotated. The files that hold
 # the pins move together, and nothing else is written: the three
 # Dockerfiles, the slicing gate README's pins table, and
 # the three files that name the Node release alone (.node-version, the
@@ -124,6 +130,45 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+
+      # Compares Node's release keyring on nodejs/release-keys main with the
+      # pinned one, so a rotation is seen before Node next moves. It only
+      # warns: whatever fails here, the run goes on. curl's limits end a slow
+      # or oversized download; timeout-minutes and continue-on-error are the
+      # backstop, so a hang or a failure nobody foresaw cannot use up the job's
+      # time or stop the refresh. The download is hashed and removed, and is
+      # never the keyring gpgv reads.
+      - name: Has Node's release keyring moved
+        id: keyring
+        timeout-minutes: 3
+        continue-on-error: true
+        run: |
+          script=.github/scripts/base-images.mjs
+          file="${RUNNER_TEMP}/pubring-main.kbx"
+          drift=unknown
+          if url="$(node "$script" keyring-main-url)" &&
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 --max-filesize 5M -o "$file" "$url" &&
+            [ -s "$file" ] &&
+            answer="$(node "$script" keyring-drift "$file" 2>/dev/null)"; then
+            case "$answer" in
+              same | changed) drift="$answer" ;;
+            esac
+          fi
+          rm -f "$file" || true
+          echo "drift=${drift}" >>"$GITHUB_OUTPUT"
+          case "$drift" in
+            changed)
+              note="Node's active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated: follow RELEASING.md, \"Node release keys\"."
+              echo "::warning::${note}"
+              echo "- ${note}" >>"$GITHUB_STEP_SUMMARY"
+              echo "note=${note}" >>"$GITHUB_OUTPUT"
+              ;;
+            unknown)
+              unchecked="could not check whether Node's release keyring on nodejs/release-keys main has moved; this run goes on"
+              echo "::warning::${unchecked}"
+              echo "- ${unchecked}" >>"$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
 
       # Reads the current pins, then asks nodejs.org and Docker Hub for the
       # new ones. Nothing is written to the repository, and nothing is handed
@@ -243,6 +288,7 @@ jobs:
           NEXT_UBUNTU_BASE: ${{ steps.resolve.outputs.next_ubuntu_base }}
           NEXT_NODE_VERSION: ${{ steps.resolve.outputs.next_node_version }}
           NEXT_NODE_SHA: ${{ steps.resolve.outputs.next_node_sha }}
+          KEYRING_NOTE: ${{ steps.keyring.outputs.note }}
           SERVER_URL: ${{ github.server_url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -343,6 +389,8 @@ jobs:
           fi
 
           runs="${SERVER_URL}/${REPO}/actions/workflows/ci.yml?query=branch%3A${BRANCH//\//%2F}"
+          unless=""
+          if [ -n "$KEYRING_NOTE" ]; then unless=", unless the Node release keys note below says not to"; fi
           {
             echo "The app image, the slicer image and the slicing gate image pin their base images by digest (ARG BASE), and the slicer and the gate download Node with a pinned sha256. Dependabot and other updaters do not read ARG-based images, and apt upgrade does not move a digest-frozen Node, so nothing else proposes these updates. This weekly pull request moves ${what} to what Docker Hub and nodejs.org serve today."
             echo ""
@@ -354,10 +402,14 @@ jobs:
             echo ""
             echo "**Checks:** GitHub holds the usual pull request checks of a pull request a workflow opened until someone approves them, so the workflow has started the full ci workflow on this branch itself: ${runs}. It builds the app image and both slicing images, runs their tests, and fails on a fixable OS finding of HIGH or CRITICAL and a fixable library finding of CRITICAL in the app image. If the merge box offers to approve workflows for this pull request, approving runs the same checks a second time; it is not needed."
             echo ""
-            echo "**To merge:** merge when ci is green. Merging publishes nothing: the published images get the new bases with their next build. If the update breaks a build or a test, fix it on another branch, because the next run replaces this one, or close this pull request; the next weekly run opens a new one."
+            echo "**To merge:** merge when ci is green${unless}. Merging publishes nothing: the published images get the new bases with their next build. If the update breaks a build or a test, fix it on another branch, because the next run replaces this one, or close this pull request; the next weekly run opens a new one."
             if [ -n "$replaced" ]; then
               echo ""
               echo "This replaces #${replaced}, which ${was} and was not merged."
+            fi
+            if [ -n "$KEYRING_NOTE" ]; then
+              echo ""
+              echo "**Node release keys:** ${KEYRING_NOTE}"
             fi
             echo ""
             echo "Opened by the base-images workflow: ${RUN_URL}"

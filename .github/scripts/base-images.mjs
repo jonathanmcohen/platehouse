@@ -30,6 +30,12 @@
 //                                       <current> when that is newer
 //   node base-images.mjs keyring-url    prints NODE_KEYRING_URL, the Node
 //                                       release keyring at the pinned commit
+//   node base-images.mjs keyring-main-url
+//                                       prints NODE_KEYRING_MAIN_URL, the same
+//                                       keyring on the main branch
+//   node base-images.mjs keyring-drift <file>
+//                                       prints same when <file> has the pinned
+//                                       keyring's sha256, changed when not
 //   node base-images.mjs node-sha-signed <SHASUMS256.txt.asc> <keyring> <file>
 //                                       checks the signed list with gpgv
 //                                       against the keyring (which must have
@@ -72,10 +78,16 @@ export const FILES = [...DIGEST_FILES, NODE_VERSION_FILE, E2E_COMPOSE, ROOT_READ
 // gpgv reads; this pins that keyring to a commit and its sha256. Move both,
 // in a reviewed pull request, when Node has a new releaser (RELEASING.md,
 // "Node release keys").
-export const NODE_RELEASE_KEYS_COMMIT = "481637f813e912c4aa3622d7964ab426c97b8e8d";
+export const NODE_RELEASE_KEYS_COMMIT = "aa9c60e03ede6da1e133786ee621a6083b3a5e71";
 export const NODE_RELEASE_KEYRING_SHA256 =
-  "140f2ad5260fd62773b6243ce8e1d3009645d558f121b8262c55e383dc285932";
+  "1a27df3b391ebb75841536d27cc649c2baca2b8ad6588eb035b42e492c7bfab7";
 export const NODE_KEYRING_URL = `https://raw.githubusercontent.com/nodejs/release-keys/${NODE_RELEASE_KEYS_COMMIT}/gpg-only-active-keys/pubring.kbx`;
+// The same keyring as nodejs/release-keys has it now. It is only compared with
+// the pin, so the weekly run can say the pin is behind; gpgv never reads it.
+// A key may have been removed because it was compromised, so a pull request
+// that moves Node must not be merged until the pin has moved.
+export const NODE_KEYRING_MAIN_URL =
+  "https://raw.githubusercontent.com/nodejs/release-keys/main/gpg-only-active-keys/pubring.kbx";
 // The primary key fingerprints in that keyring, each one checked against the
 // Release keys list of the nodejs/node README. A list is accepted only with
 // exactly one good signature by one of these, and a key change shows in the
@@ -83,7 +95,7 @@ export const NODE_KEYRING_URL = `https://raw.githubusercontent.com/nodejs/releas
 export const NODE_RELEASE_KEY_FINGERPRINTS = [
   "5BE8A3F6C8A5C01D106C0AD820B1A390B168D356",
   "DD792F5973C6DE52C432CBDAC77ABFA00DDBF2B7",
-  "CC68F5A3106FF448322E48ED27F5E38D5B0A215F",
+  "F97B429D4DB00B9643F6A4C645D265CD0412B8B5",
   "890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4",
   "C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C",
   "108F52B48DB57BB0CC439B2997B01419BD92F80A",
@@ -378,12 +390,14 @@ const REFUSED_STATUS = ["EXPKEYSIG", "REVKEYSIG", "EXPSIG", "BADSIG", "ERRSIG", 
 
 // The clear text of a signed SHASUMS256.txt.asc, once gpgv has checked its
 // signature against the keyring at keyringPath, whose sha256 must be
-// keyringSha256. gpgv writes the clear text as it reads, before it rejects a
-// file, so its output is used only when gpgv exits 0 and its status lines
-// (--status-fd) hold exactly one VALIDSIG whose primary key fingerprint is in
-// fingerprints, and none of REFUSED_STATUS. Throws when the keyring is not the
-// pinned one (before gpgv runs), when the list claims a signer not in the
-// keyring (naming the claimed key), when the signature does not verify, when
+// keyringSha256. The keyring is read once, and gpgv reads a 0600 copy of the
+// hashed bytes in its private home, not the caller's file. gpgv writes the
+// clear text as it reads, before it rejects a file, so its output is used only
+// when gpgv exits 0 and its status lines (--status-fd) hold exactly one
+// VALIDSIG whose primary key fingerprint is in fingerprints, and none of
+// REFUSED_STATUS. Throws when the keyring is not the pinned one (before gpgv
+// runs), when the list claims a signer not in the keyring (naming the claimed
+// key), when the signature does not verify, when
 // the key has expired or been revoked, when the signer is not allowed, or when
 // gpgv is not installed.
 export function verifySignedShasums({
@@ -393,7 +407,8 @@ export function verifySignedShasums({
   fingerprints = NODE_RELEASE_KEY_FINGERPRINTS,
   gpgv = "gpgv",
 }) {
-  const got = createHash("sha256").update(readFileSync(keyringPath)).digest("hex");
+  const keyring = readFileSync(keyringPath);
+  const got = createHash("sha256").update(keyring).digest("hex");
   if (got !== keyringSha256) {
     throw new Error(
       `the Node release keyring ${keyringPath} has sha256 ${got}, not the pinned ${keyringSha256} (NODE_RELEASE_KEYRING_SHA256)`,
@@ -401,20 +416,12 @@ export function verifySignedShasums({
   }
   const home = mkdtempSync(join(tmpdir(), "gpgv-"));
   try {
+    const copy = join(home, "node-release-keys");
+    writeFileSync(copy, keyring, { mode: 0o600, flag: "wx" });
     // An absolute keyring path: gpgv looks for a bare name in its home.
     const r = spawnSync(
       gpgv,
-      [
-        "--homedir",
-        home,
-        "--status-fd",
-        "3",
-        "--keyring",
-        resolve(keyringPath),
-        "--output",
-        "-",
-        resolve(ascPath),
-      ],
+      ["--homedir", home, "--status-fd", "3", "--keyring", copy, "--output", "-", resolve(ascPath)],
       {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe", "pipe"],
@@ -471,6 +478,11 @@ export function verifySignedShasums({
   }
 }
 
+// Whether these keyring bytes are no longer the pinned keyring.
+export function keyringMoved(bytes, pinned = NODE_RELEASE_KEYRING_SHA256) {
+  return createHash("sha256").update(bytes).digest("hex") !== pinned;
+}
+
 // The git grep that lists the tracked files naming one of the digests, other
 // than the four pinned files and CHANGELOG.md (whose history may name old pins).
 export function grepArgs(hexes) {
@@ -500,7 +512,7 @@ export function leftovers(root, hexes) {
 
 const usage = () => {
   process.stderr.write(
-    "usage: node base-images.mjs read | latest-node <major> <index.json> [<current>] | keyring-url | node-sha-signed <SHASUMS256.txt.asc> <keyring> <file> | rewrite | leftovers <sha256>...\n",
+    "usage: node base-images.mjs read | latest-node <major> <index.json> [<current>] | keyring-url | keyring-main-url | keyring-drift <file> | node-sha-signed <SHASUMS256.txt.asc> <keyring> <file> | rewrite | leftovers <sha256>...\n",
   );
   process.exit(2);
 };
@@ -539,6 +551,16 @@ function main([cmd, ...args]) {
     case "keyring-url": {
       if (args.length > 0) usage();
       process.stdout.write(`${NODE_KEYRING_URL}\n`);
+      return;
+    }
+    case "keyring-main-url": {
+      if (args.length > 0) usage();
+      process.stdout.write(`${NODE_KEYRING_MAIN_URL}\n`);
+      return;
+    }
+    case "keyring-drift": {
+      if (args.length !== 1) usage();
+      process.stdout.write(keyringMoved(readFileSync(args[0])) ? "changed\n" : "same\n");
       return;
     }
     case "node-sha-signed": {

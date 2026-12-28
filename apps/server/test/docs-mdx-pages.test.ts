@@ -6,8 +6,10 @@
 // one Docusaurus compiles them with, and may hold exactly one import of the
 // warning and one <AllowlistWarning /> with no attributes, and nothing else
 // that MDX would run. No other docs page may switch to MDX, and no docs page
-// may use front matter or a fence that would let it in by another door.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+// may use front matter or a fence that would let it in by another door. The
+// last test checks that the parsers used here are the files Docusaurus loads.
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -315,5 +317,23 @@ describe("the MDX docs pages", () => {
   it("Docusaurus reads every other page as CommonMark", () => {
     const config = readFileSync(join(ROOT, "apps/docs/docusaurus.config.mjs"), "utf8");
     expect(config).toMatch(/\n {2}markdown: \{\n {4}format: "detect",\n/);
+  });
+
+  // Realpaths, not versions: pnpm can install a second copy of the same version
+  // with other dependencies, which may parse differently. On a mismatch, align
+  // apps/server's pin or add a pnpm override; never add a @docusaurus/*
+  // dependency to apps/server.
+  it("gray-matter and the MDX parser here are the very files Docusaurus loads", () => {
+    const docs = createRequire(join(ROOT, "apps/docs/package.json"));
+    const core = createRequire(docs.resolve("@docusaurus/core/package.json"));
+    const utils = createRequire(core.resolve("@docusaurus/utils"));
+    const mdxLoader = createRequire(core.resolve("@docusaurus/mdx-loader"));
+    const ours = createRequire(join(ROOT, "apps/server/package.json"));
+    expect(realpathSync(utils.resolve("@11ty/gray-matter"))).toBe(
+      realpathSync(ours.resolve("@11ty/gray-matter")),
+    );
+    expect(realpathSync(mdxLoader.resolve("@mdx-js/mdx"))).toBe(
+      realpathSync(ours.resolve("@mdx-js/mdx")),
+    );
   });
 });

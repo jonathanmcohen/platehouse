@@ -25,6 +25,18 @@ are in `.github/workflows/`.
    out, release-notes opens a draft Release, "Platehouse X.Y.Z", with the images, their digests and
    the changelog links filled in. If no draft appears, run release-notes by hand from main with the
    tag (Actions, release-notes, Run workflow).
+
+   If that run fails again, or refuses the Before you upgrade list, write the draft by hand once
+   both images are out. Copy `.github/release-notes-template.md` to a file outside the repository
+   and fill in every `{{...}}`: the list from `CHANGELOG.md` at the tag with no raw HTML, the
+   digests from `docker buildx imagetools inspect <image>:X.Y.Z`, and a `<!-- TODO -->` comment for
+   each `{{todo}}`, which step 5 replaces. Check that the tag has no Release yet, drafts included,
+   then open the draft and go on to step 4:
+
+   ```sh
+   gh release create vX.Y.Z --repo jonathanmcohen/platehouse --draft --verify-tag --title "Platehouse X.Y.Z" --notes-file <file>
+   ```
+
 4. Publish any security advisories the release fixes, with `X.Y.Z` as the patched version, once
    both images are out.
 5. Open the draft. Write Summary, What's new and Known issues, check Before you upgrade, fill in
@@ -32,13 +44,28 @@ are in `.github/workflows/`.
    it:
 
    ```sh
-   latest="$(gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)"
-   gh release edit vX.Y.Z --draft=false --latest="$latest"
+   node .github/scripts/release-notes.mjs publish-check vX.Y.Z &&
+     latest="$(set -o pipefail; gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)" &&
+     gh release edit vX.Y.Z --draft=false --latest="$latest" --repo jonathanmcohen/platehouse
    ```
 
    `latest` is true only for the highest release. A backport gets a page too, published with
-   `--latest=false`. Because the page is published after the advisories, a public page never
-   names an unpublished advisory.
+   `--latest=false`. The page is published after the advisories, and `publish-check` checks the
+   ones the draft links before it goes out.
+
+   `publish-check` refuses, and so stops the publish, unless there is exactly one draft for the
+   tag and no published Release, no TODO comment (`<!-- TODO`) is left, and every advisory of this
+   repository that the draft links is published and lists `X.Y.Z` as a patched version. It reads
+   the advisories with no token, and needs `gh` signed in with push access, since only that lists
+   drafts. Nothing else enforces the order above. An advisory is published on GitHub's page, and no
+   workflow event, token permission or job token can see or stop that, so publishing the advisories
+   only once both images are out (step 4) is up to you. GitHub's Publish button on the draft skips
+   `publish-check`, so publish with the commands above.
+
+   In Security, link each advisory by its page under this repository,
+   `github.com/jonathanmcohen/platehouse/security/advisories/GHSA-...`. A bare GHSA ID or a
+   `github.com/advisories/` link is not checked, so the count `publish-check` prints should match
+   the number of advisories in the Security table.
 
 6. Check that the issues the release fixes are closed.
 
@@ -232,6 +259,12 @@ carry exactly one good signature, by a key whose fingerprint is in `NODE_RELEASE
 in the same file. It takes a new Node release's sha256 only from a list that passes, so a list
 changed on the server or on the way never reaches the pins.
 
+Each weekly run also compares the keyring on nodejs/release-keys `main` with the pin. When it has
+moved, it warns in the run's log and summary and in the bot pull request when the run opens one. When
+it could not check, it says so in the log and summary too. It never fails the run and never prints the
+new hash.
+A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated as below.
+
 When the run fails because the list is signed by a key not in the ring, the error names the key
 the signature claims, from its issuer field: it may be a subkey, and nothing has verified it.
 A good signature from an expired or revoked key is refused too, by gpgv's status lines.
@@ -256,5 +289,8 @@ in this order:
 4. Check each fingerprint against the Release keys list in the nodejs/node README
    ([nodejs/node](https://github.com/nodejs/node#release-keys)), a separate source from
    nodejs/release-keys. Stop if any fingerprint is not there.
-5. In one reviewed pull request, change `NODE_RELEASE_KEYS_COMMIT`, `NODE_RELEASE_KEYRING_SHA256` and `NODE_RELEASE_KEY_FINGERPRINTS` together:
+5. For each key that left the ring, find out why in nodejs/release-keys (its commit or pull request) before going on.
+   Those are the fingerprints in `NODE_RELEASE_KEY_FINGERPRINTS` that step 3 did not list. If one was
+   retired as compromised, say so in the pull request, and never move the pin back.
+6. In one reviewed pull request, change `NODE_RELEASE_KEYS_COMMIT`, `NODE_RELEASE_KEYRING_SHA256` and `NODE_RELEASE_KEY_FINGERPRINTS` together:
    the commit, the sha256 that `shasum` printed and the fingerprints that `gpg` listed.

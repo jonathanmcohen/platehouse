@@ -8,35 +8,68 @@
 # publishes the Release: the maintainer completes it and publishes it, as
 # RELEASING.md, "Cutting a release", says.
 #
-# How. Every run works the answer out again from durable state, never from the
-# run that triggered it or its result:
+# Two jobs (#507), so that the one that can write runs nothing but gh:
+#   - notes holds contents: read and packages: read. It checks out main, runs
+#     the scripts, reads the registry and writes the notes. It makes no draft.
+#   - draft holds contents: write and nothing else. It has no checkout and no
+#     action, and runs no script from the repository: it lists the Releases,
+#     decodes the notes and opens the draft.
+#
+# How. Every new run works the answer out again from durable state, never from
+# the run that triggered it or its result. "Re-run failed jobs" does not: when
+# only the draft job failed, it uses the notes job's old outputs. Use "Re-run
+# all jobs", or a new run by hand, instead. The durable state is:
 #   - the tag: a plain vX.Y.Z (not an rc, not a throwaway tag) that is pushed,
 #     under refs/tags/v in the repository;
-#   - no Release for it yet: the Releases list, which holds drafts too,
-#     because the job token can push. An existing Release is left alone;
+#   - no Release for it yet. This is checked twice. A read token lists
+#     published Releases only, so the notes job stops on one of those; the
+#     draft job's token lists drafts too, so it looks again right before it
+#     opens one. GitHub allows several drafts for one tag, so nothing else
+#     would stop a second. An existing Release is left alone;
 #   - both images published: platehouse:X.Y.Z and platehouse-slicer:X.Y.Z
 #     exist in the registry. "not found" is the only answer that means a tag
 #     does not exist, as in rc-tag.yml; any other error fails the run.
 # So whichever of release and slicer-image finishes last opens the draft, a
 # failed run opens nothing, and the runs after it find the Release and stop.
+# A run that stops at Which tag never sets up Buildx or logs in to GHCR.
+# A Before you upgrade list that holds raw HTML, an HTML comment or an unclosed
+# code fence fails the run, and no draft is made.
+#
+# The hand-over. The notes go to the draft job as a job output, base64 on one
+# line, so no text in them can end the output or add another. The draft job
+# gets them in one env variable, which Linux limits to 131072 bytes, so notes
+# over 90000 bytes (120000 as base64) are refused. It is not an artifact,
+# which would take an action to download in the job that can write. The draft
+# job checks each value again. The tag must be vX.Y.Z and the one the event
+# names, the version is taken from that tag, the digests must be sha256
+# digests, highest must be true or false, and the notes must be base64.
+# Anything else fails the job before it opens a draft. What the notes say is
+# not checked there: the maintainer reads the draft.
 #
 # When it runs: after every run of release or slicer-image finishes, whatever
 # its result, and by hand from main with the tag (workflow_dispatch). Runs for
-# the same tag go one at a time and are never cancelled part way, so two runs
-# finishing together cannot open two drafts. GitHub runs workflow_run only for
-# a workflow file on the default branch, so this does nothing until it
-# reaches main.
+# the same tag go one at a time, both jobs together, and are never cancelled
+# part way, so two runs finishing together cannot open two drafts. GitHub runs
+# workflow_run only for a workflow file on the default branch, so this does
+# nothing until it reaches main.
 #
 # Safety. It checks out main, never the triggering run's commit, and refuses a
-# run by hand from any other branch, so only reviewed code runs with
-# contents: write. The tag, typed by hand or from the triggering run, is
-# checked to be vX.Y.Z before anything else uses it, and no expression is
-# expanded inside a script: values reach the scripts through env.
+# run by hand from any other branch, so only reviewed code writes the notes.
+# The tag, typed by hand or from the triggering run, is checked to be vX.Y.Z
+# before anything else uses it, and no expression is expanded inside a script:
+# values reach the scripts through env.
 #
 # Advisories. The draft is opened before any advisory the release fixes is
 # published, and its Security section is a TODO comment. The maintainer
 # publishes the advisories first, then fills in Security and publishes the
-# Release, so a public Release never names an unpublished advisory.
+# Release. Before that, the maintainer runs release-notes.mjs publish-check,
+# which refuses while a TODO comment is left, or while an advisory the draft
+# links by its page under this repository (security/advisories/GHSA-...) is
+# not published with the version as a patched one. It does not check an
+# advisory named any other way. Nothing in a workflow can enforce the rest: no
+# event, permission or job token can see or stop an advisory being published
+# too early, and GitHub's Publish button skips publish-check. RELEASING.md,
+# "Cutting a release", step 5, has the commands.
 # Actions are pinned to full commit SHAs, with the release tag as a comment
 # (#420), the same pins as rc-tag.yml.
 name: release-notes
@@ -56,7 +89,7 @@ permissions:
   contents: read
 
 # One run at a time for each tag; a run in progress is never cancelled. A run
-# from a fork's workflow, which the job's gate skips, gets a group of its own,
+# from a fork's workflow, which the jobs' gates skip, gets a group of its own,
 # so a fork branch named like a tag never replaces this repository's pending
 # run for that tag.
 concurrency:
@@ -72,8 +105,8 @@ defaults:
     shell: bash
 
 jobs:
-  draft:
-    name: Open a draft Release once both images are out
+  notes:
+    name: Write the draft Release's notes once both images are out
     # Only a run by hand, or a run of this repository's own release.yml or
     # slicer-image.yml started by a push, by hand or by the schedule (a re-run
     # keeps its event). workflow_run matches workflows by name, so without this
@@ -82,11 +115,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
       packages: read
+    outputs:
+      go: ${{ steps.notes.outputs.go }}
+      tag: ${{ steps.tag.outputs.tag }}
+      app_digest: ${{ steps.images.outputs.app_digest }}
+      slicer_digest: ${{ steps.images.outputs.slicer_digest }}
+      notes: ${{ steps.notes.outputs.notes }}
+      highest: ${{ steps.notes.outputs.highest }}
     steps:
       # A workflow_run run's ref is the default branch. A run by hand from
-      # any other branch would run unreviewed code with contents: write.
+      # any other branch would write the notes with unreviewed code.
       - name: Run only from main
         env:
           REF: ${{ github.ref }}
@@ -113,19 +153,11 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       # The tag: the input on a run by hand, else the triggering run's branch,
-      # which is the tag for a tag push. Only a pushed vX.Y.Z with no Release
-      # yet goes on. The tag is checked before anything else reads it.
+      # which is the tag for a tag push. Only a pushed vX.Y.Z with no
+      # published Release goes on: this job's read token lists published
+      # Releases only, so the draft job looks for drafts. The tag is checked
+      # before anything else reads it.
       - name: Which tag
         id: tag
         env:
@@ -162,7 +194,7 @@ jobs:
           fi
           releases="$(gh api --paginate "repos/${REPO}/releases?per_page=100" --jq '.[].tag_name')"
           if grep -qxF "$tag" <<<"$releases"; then
-            echo "::notice::A Release for ${tag} exists already (a draft counts); it is left alone"
+            echo "::notice::A Release for ${tag} exists already (a published one); it is left alone"
             echo "go=false" >>"$GITHUB_OUTPUT"
             exit 0
           fi
@@ -171,7 +203,19 @@ jobs:
             echo "tag=${tag}"
             echo "version=${tag#v}"
           } >>"$GITHUB_OUTPUT"
-          echo "${tag}: a pushed release tag with no Release yet"
+          echo "${tag}: a pushed release tag with no published Release"
+
+      - name: Set up Buildx
+        if: ${{ steps.tag.outputs.go == 'true' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: ${{ steps.tag.outputs.go == 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       # Both version tags must be in the registry. The run of whichever
       # workflow finishes last finds both and goes on.
@@ -231,17 +275,17 @@ jobs:
           echo "${APP_IMAGE}:${VERSION} is ${app_digest}"
           echo "${SLICER_IMAGE}:${VERSION} is ${slicer_digest}"
 
-      # The body from the images, the tags and CHANGELOG.md at the tag; then
-      # the draft. The app row lists latest only when latest is this build.
-      # The platforms and the Orca version are read by digest, so they
-      # describe the builds the table lists. Whether to publish as latest is
-      # worked out before the draft is made.
-      - name: Write the draft
-        id: draft
+      # The body from the images, the tags and CHANGELOG.md at the tag,
+      # handed to the draft job as base64. The app row lists latest only when
+      # latest is this build. The platforms and the Orca version are read by
+      # digest, so they describe the builds the table lists. Whether to publish
+      # as latest is worked out before anything is handed on, and go is written
+      # last.
+      - name: Write the notes
+        id: notes
         if: ${{ steps.images.outputs.go == 'true' }}
         env:
           TAG: ${{ steps.tag.outputs.tag }}
-          VERSION: ${{ steps.tag.outputs.version }}
           APP_DIGEST: ${{ steps.images.outputs.app_digest }}
           SLICER_DIGEST: ${{ steps.images.outputs.slicer_digest }}
           GH_TOKEN: ${{ github.token }}
@@ -281,8 +325,100 @@ jobs:
             node .github/scripts/release-notes.mjs body .github/release-notes-template.md \
             "$changelog" "$app_json" "$slicer_json" >"$notes"
           highest="$(printf '%s\n' "$tags" | node .github/scripts/release-gate.mjs latest "$TAG")"
+          size="$(wc -c <"$notes" | tr -d ' ')"
+          if [ "$size" -gt 90000 ]; then
+            echo "::error::the notes for ${TAG} are ${size} bytes, over the 90000 that can be handed to the draft job; no draft is made. Write it by hand, as in RELEASING.md, \"Cutting a release\""
+            exit 1
+          fi
+          encoded="$(base64 <"$notes" | tr -d '\n')"
+          {
+            echo "notes=${encoded}"
+            echo "highest=${highest}"
+            echo "go=true"
+          } >>"$GITHUB_OUTPUT"
+
+  draft:
+    name: Open the draft Release
+    # The same gate as the notes job, and only when it handed notes on. With no
+    # status function in it, a failed or skipped notes job skips this one.
+    needs: notes
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('["push","workflow_dispatch","schedule"]'), github.event.workflow_run.event) && contains(fromJSON('[".github/workflows/release.yml",".github/workflows/slicer-image.yml"]'), github.event.workflow_run.path))) && needs.notes.outputs.go == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # The tag must be the one the event names, which the concurrency group is
+      # keyed on. This job's token can push, so the list holds drafts too.
+      - name: Is there a Release for the tag already
+        id: exists
+        env:
+          TAG: ${{ needs.notes.outputs.tag }}
+          EXPECTED: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # encode: $1 as workflow-command text (% CR LF encoded).
+          encode() {
+            local s="${1//%/%25}"
+            s="${s//$'\r'/%0D}"
+            printf '%s' "${s//$'\n'/%0A}"
+          }
+          plain='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if ! [[ "$TAG" =~ $plain ]]; then
+            echo "::error::the notes job handed on $(encode "$TAG"), which is not a vX.Y.Z release tag; no draft is made"
+            exit 1
+          fi
+          if [ "$TAG" != "$EXPECTED" ]; then
+            echo "::error::the notes job handed on ${TAG}, but this run is for $(encode "$EXPECTED"); no draft is made"
+            exit 1
+          fi
+          releases="$(gh api --paginate "repos/${REPO}/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -qxF "$TAG" <<<"$releases"; then
+            echo "::notice::A Release for ${TAG} exists already (a draft counts); it is left alone, and no draft is made"
+            echo "go=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "go=true" >>"$GITHUB_OUTPUT"
+
+      # The step before checked TAG, and the version comes from it. The other
+      # values are checked here, before gh and the summary. The base64's shape
+      # is checked too, since some base64 commands decode garbage and exit 0.
+      - name: Open the draft
+        id: draft
+        if: ${{ steps.exists.outputs.go == 'true' }}
+        env:
+          TAG: ${{ needs.notes.outputs.tag }}
+          NOTES: ${{ needs.notes.outputs.notes }}
+          APP_DIGEST: ${{ needs.notes.outputs.app_digest }}
+          SLICER_DIGEST: ${{ needs.notes.outputs.slicer_digest }}
+          HIGHEST: ${{ needs.notes.outputs.highest }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION="${TAG#v}"
+          digest='^sha256:[0-9a-f]{64}$'
+          if ! [[ "$APP_DIGEST" =~ $digest ]] || ! [[ "$SLICER_DIGEST" =~ $digest ]]; then
+            echo "::error::the notes job handed on an image digest that is not sha256: and 64 hex characters; no draft is made"
+            exit 1
+          fi
+          if [ "$HIGHEST" != true ] && [ "$HIGHEST" != false ]; then
+            echo "::error::the notes job did not say whether ${TAG} is the highest release; no draft is made"
+            exit 1
+          fi
+          notes="${RUNNER_TEMP}/release-notes.md"
+          base64_text='^[A-Za-z0-9+/]*={0,2}$'
+          if [ -z "$NOTES" ] || [ "$((${#NOTES} % 4))" -ne 0 ] || ! [[ "$NOTES" =~ $base64_text ]]; then
+            echo "::error::the notes job handed on no notes, or notes that are not base64; no draft is made"
+            exit 1
+          fi
+          printf '%s' "$NOTES" | base64 -d >"$notes"
+          if [ ! -s "$notes" ]; then
+            echo "::error::the notes job handed on empty notes; no draft is made"
+            exit 1
+          fi
           gh release create "$TAG" --repo "$REPO" --draft --verify-tag --title "Platehouse ${VERSION}" --notes-file "$notes"
-          if [ "$highest" = true ]; then
+          if [ "$HIGHEST" = true ]; then
             publish="${TAG} is the highest release: publish with \`--latest=true\`."
           else
             publish="${TAG} is not the highest release (a backport): publish with \`--latest=false\`."
