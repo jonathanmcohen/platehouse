@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // The app-wide error boundaries (App.tsx, shell/AppBoundary.tsx, #492). A
 // page that throws while rendering shows a fallback inside the shell, so the
-// sidebar, the top bar and any upload dialog stay; choosing another page
-// recovers. A throw in the shell itself shows the root fallback, which keeps
-// a main landmark and a plain link to the library. The fallback says only
-// that something went wrong: the error's own text never reaches the page.
+// sidebar, the top bar and any upload dialog stay; choosing a page in the
+// sidebar, the same one included, tries again. A throw in the shell itself
+// shows the root fallback, which keeps a main landmark and a plain link to
+// the library. The fallback says only that something went wrong: the error's
+// own text never reaches the page.
 //
 // The pages are replaced by small stubs that throw when told to, through
 // controls. The shell, the router and the upload dialog are the real ones.
@@ -293,6 +294,41 @@ describe("the page boundary", () => {
 
     expect(pageAlert()?.textContent).toContain(FAILED);
     expect(caught()).toBe(true);
+  });
+
+  test("choosing the failed page's own sidebar link tries it again", async () => {
+    await renderApp();
+    await click(buttonNamed("Break"));
+    expect(pageAlert()).not.toBeNull();
+
+    await click(sidebarLink("Library"));
+    expect(pageHeading()).toBe("Library stub");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  test("a page that throws on every render, chosen twice, shows the fallback and stops rendering", async () => {
+    await renderApp();
+    controls.creatorsThrow = true;
+    await click(sidebarLink("Creators"));
+    await settle();
+    const first = controls.creatorsRenders;
+    await click(sidebarLink("Creators"));
+    await settle();
+
+    expect(pageAlert()?.textContent).toContain(FAILED);
+    const renders = controls.creatorsRenders;
+    expect(renders - first).toBeLessThanOrEqual(4);
+    await settle();
+    expect(controls.creatorsRenders).toBe(renders);
+  });
+
+  test("choosing a working page's own sidebar link does not remount it", async () => {
+    await renderApp();
+    const before = container.querySelector("main h1");
+    expect(before?.textContent).toBe("Library stub");
+
+    await click(sidebarLink("Library"));
+    expect(container.querySelector("main h1")).toBe(before);
   });
 
   test("a re-render on the same path keeps the fallback", async () => {

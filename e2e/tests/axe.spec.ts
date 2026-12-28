@@ -8,6 +8,8 @@
 // themes. No seeded page fails, so the trash list is answered with models
 // that are not a list, which makes the trash page throw while rendering.
 // The fallback shows inside the shell and takes focus, which was on the body.
+// One more test, with no axe check, chooses Trash in the sidebar again once
+// the list answers properly, and the page is tried again (#535).
 //
 // The upload dialog is checked open over the library in both themes, with
 // the page behind it inert.
@@ -67,6 +69,26 @@ for (const theme of ["dark", "light"] as const) {
     await expectNoViolations(page);
   });
 }
+
+test("the page fallback: choosing Trash in the sidebar again tries the page again", async ({
+  page,
+}) => {
+  const broken = (url: URL) => url.pathname === "/app/api/trash";
+  await page.route(broken, (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ models: "not a list" }),
+    }),
+  );
+  await page.goto("/trash");
+  await expect(page.getByRole("alert")).toContainText("Something went wrong showing this page.");
+
+  await page.unroute(broken);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Trash" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Trash" })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
 
 for (const theme of ["dark", "light"] as const) {
   test(`axe: upload dialog in ${theme} has no violations`, async ({ page, context }) => {
