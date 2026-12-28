@@ -924,11 +924,22 @@ describe("GET /s/<token>/<name>", () => {
     const link = await linkFor(id);
     files.delete(id);
     const looked = { ...lookups };
-    const res = await app.inject({ method: "GET", url: pathOf(link.url) });
-    expect(res.statusCode).toBe(403);
-    expect(res.body).toBe("");
+    const requests: Array<["GET" | "HEAD", Record<string, string>]> = [
+      ["GET", {}],
+      ["HEAD", {}],
+      ["GET", { range: "bytes=0-9" }],
+      ["GET", { range: "bytes=99999-" }],
+    ];
+    for (const [method, headers] of requests) {
+      const what = `${method} ${headers.range ?? "with no Range"}`;
+      const res = await app.inject({ method, url: pathOf(link.url), headers });
+      expect(res.statusCode, what).toBe(403);
+      expect(res.body, what).toBe("");
+      expect(res.headers["content-range"], what).toBeUndefined();
+      expect(res.headers["cache-control"], what).toBe("no-store");
+    }
     // A valid MAC reaches the file lookup, and nothing past it.
-    expect({ ...lookups }).toEqual({ ...looked, linkFile: looked.linkFile + 1 });
+    expect({ ...lookups }).toEqual({ ...looked, linkFile: looked.linkFile + requests.length });
   });
 
   test("a link whose file goes between the live check and the read is 403 and empty, for GET and HEAD", async () => {
@@ -1498,6 +1509,7 @@ describe("Range", () => {
         expect(bad.statusCode, range).toBe(403);
         expect(bad.body, range).toBe("");
         expect(bad.headers["content-range"], range).toBeUndefined();
+        expect(bad.headers["cache-control"], range).toBe("no-store");
       }
       t.clock.advance(LINK_LIFETIME_SECONDS * 1000 + 1000);
       for (const range of ["bytes=0-9", "bytes=99999-"]) {
@@ -1505,6 +1517,7 @@ describe("Range", () => {
         expect(expired.statusCode, range).toBe(403);
         expect(expired.body, range).toBe("");
         expect(expired.headers["content-range"], range).toBeUndefined();
+        expect(expired.headers["cache-control"], range).toBe("no-store");
       }
     } finally {
       t.clock.now = start;

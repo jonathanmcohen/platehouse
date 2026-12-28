@@ -261,7 +261,7 @@ export function createDeliveryLibrary(deps: {
  * route gives another. An attachment is named with the content's name, a
  * file's linkFileName (api/v1.ts).
  */
-export function sendContent(
+function sendContent(
   reply: FastifyReply,
   content: FileHead | FileContent | RangeNotSatisfiable,
   opts: { attachment: boolean; cacheControl?: string },
@@ -287,7 +287,7 @@ export function isStoreOutage(error: unknown): boolean {
  * header of the file's (dropContentHeaders). Undefined for any other
  * error, which the caller rethrows.
  */
-export function unavailable(error: unknown, request: FastifyRequest, reply: FastifyReply) {
+function unavailable(error: unknown, request: FastifyRequest, reply: FastifyReply) {
   if (isStoreOutage(error)) {
     request.log.warn({ err: error }, "delivery: the bytes could not be read");
     dropContentHeaders(reply);

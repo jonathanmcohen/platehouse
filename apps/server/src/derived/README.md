@@ -97,7 +97,14 @@ its first run after the deadline: one wait (at most 15 minutes) past it
 when the slicer queue is otherwise empty, and later when other jobs are
 queued ahead of it, since the queue runs one job at a time. A slicer whose
 sandbox is off (SandboxOff) is not waited for: the job ends at once, with no
-retry.
+retry. A refused first render stores the sandbox sentence, and
+requeueSandboxOff queues it again once the slicer says the sandbox is on (a
+STEP conversion also when the slicer allows it without the sandbox). A
+refused replacement is dropped and never queued again. When the file's
+current source has a render of its own, the file keeps it and stores the
+replace sentence, which is not queued again. When it has none, the file
+stores the sandbox sentence, so its current source is queued again the same
+way (issue #516).
 
 A store that cannot be reached (StoreUnavailable, reading the source or
 storing the renders) is handled the same way, as the estimate jobs handle it: it
