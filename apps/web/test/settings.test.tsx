@@ -177,6 +177,12 @@ let parked: Array<() => void> | null = null;
  * before Empty trash's answer can arrive after it.
  */
 let parkedTrash: Array<() => void> | null = null;
+/**
+ * When set, Empty trash's 202 carries these fields in place of its time: the
+ * server leaves the time out when it cannot read it, and another version of
+ * the server could send something that is not a time.
+ */
+let emptyAnswerAt: Record<string, unknown> | null = null;
 /** Every token value the fake handed out. */
 const issued: string[] = [];
 
@@ -455,7 +461,7 @@ async function fakeApi(input: RequestInfo | URL, init: RequestInit = {}): Promis
     state.trash = state.trash.map((m) => (asked.includes(m) ? { ...m, purgeStarted: true } : m));
     if (asked.length > 0) emptying = true;
     state.now = new Date(Date.parse(state.now) + 1000).toISOString();
-    return json(202, { queued: asked.length, at: state.now });
+    return json(202, { queued: asked.length, ...(emptyAnswerAt ?? { at: state.now }) });
   }
   if (method === "POST" && seg[0] === "trash" && seg[2] === "restore") {
     if (!state.trash.some((m) => m.id === seg[1])) return json(404, { error: "not_found" });
@@ -648,6 +654,7 @@ beforeEach(() => {
   slicerDown = false;
   parked = null;
   parkedTrash = null;
+  emptyAnswerAt = null;
   vi.stubGlobal("fetch", vi.fn(fakeApi));
   dialogs = {
     confirm: vi.spyOn(window, "confirm").mockImplementation(() => true),
@@ -766,6 +773,11 @@ function labelled<T extends HTMLElement>(label: string): T {
 
 function dialog(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[role="dialog"]');
+}
+
+/** The text of what el's aria-describedby points at, which a screen reader reads with its name. */
+function description(el: Element | null): string | null | undefined {
+  return document.getElementById(el?.getAttribute("aria-describedby") ?? "")?.textContent;
 }
 
 async function click(el: HTMLElement): Promise<void> {
@@ -1563,6 +1575,7 @@ describe("the settings page", () => {
     expect(signOutStatus()).toBe("");
     const alert = document.querySelector("[data-sign-out-refused]");
     expect(alert?.textContent).toContain("sign in again");
+    expect(alert?.textContent).toContain("No session was ended and no API token was revoked.");
     expect(link("Sign in again").getAttribute("href")).toBe("/auth/login?next=/settings");
   });
 
@@ -1765,6 +1778,8 @@ describe("the settings page", () => {
     });
     expect(signOutStatus()).toContain("You are signed out everywhere");
     expect(link("Sign in").getAttribute("href")).toBe("/auth/login");
+    expect(document.activeElement?.tagName).toBe("H2");
+    expect(document.activeElement?.textContent).toBe("Sign out everywhere");
   });
 
   test("Sign out everywhere offers the second box only when tokens have no recorded maker", async () => {
@@ -1772,6 +1787,17 @@ describe("the settings page", () => {
     await click(button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere"));
     expect(dialog()?.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
     expect(dialog()?.textContent).not.toContain("made by an unknown user");
+  });
+
+  test("Sign out everywhere's dialog is described by its message, not by its boxes", async () => {
+    state.unknownTokens = 2;
+    await show("/settings", <SettingsPage />);
+    await click(button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere"));
+    expect(dialog()).not.toBeNull();
+    expect(description(dialog())).toBe(
+      "\u2068Synthetic Me\u2069 (user id subject-me) (you) is signed out in every browser at once and must sign in again. Someone no longer in the sign-in group cannot.",
+    );
+    expect(description(dialog())).not.toContain("Also revoke");
   });
 
   test("Sign out everywhere shows the second box unticked, labelled with the count, and unticked again on reopening", async () => {
@@ -1787,9 +1813,11 @@ describe("the settings page", () => {
     expect(second.checked).toBe(false);
     expect(boxes[0]?.id).not.toBe(second.id);
     const label = (dialog() as HTMLElement).querySelector(`label[for="${second.id}"]`);
-    expect(label?.textContent).toBe(
-      "Also revoke the 2 API tokens made by an unknown user (made before Platehouse 0.1.1; any member may have made them, so a shared script may stop working)",
+    expect(label?.textContent).toBe("Also revoke the 2 API tokens made by an unknown user");
+    expect(description(second)).toBe(
+      "Made before Platehouse 0.1.1. Any member may have made them, so a shared script may stop working.",
     );
+    expect(boxes[0]?.hasAttribute("aria-describedby")).toBe(false);
     await click(second);
     expect(second.checked).toBe(true);
     await click(button("Cancel", dialog() as HTMLElement));
@@ -1798,6 +1826,264 @@ describe("the settings page", () => {
       'input[type="checkbox"]',
     );
     expect(again[1]?.checked).toBe(false);
+  });
+
+  test("with one unknown token the note says it", async () => {
+    state.unknownTokens = 1;
+    await show("/settings", <SettingsPage />);
+    await click(button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere"));
+    const boxes = (dialog() as HTMLElement).querySelectorAll('input[type="checkbox"]');
+    expect(description(boxes[1] ?? null)).toBe(
+      "Made before Platehouse 0.1.1. Any member may have made it, so a shared script may stop working.",
+    );
+  });
+
+  test("Cancel puts focus back on the person's Sign out button", async () => {
+    await show("/settings", <SettingsPage />);
+    const open = button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere");
+    await click(open);
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(open);
+  });
+
+  test("a refused Sign out puts focus on the refusal, which says nothing was changed", async () => {
+    state.signInRequired = true;
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    await show("/settings", <SettingsPage />);
+    await click(button("Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere"));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    const refusal = document.querySelector<HTMLElement>("[data-sign-out-refused]");
+    expect(refusal).not.toBeNull();
+    expect(document.activeElement).toBe(refusal);
+    expect(refusal?.tabIndex).toBe(-1);
+    expect(refusal?.getAttribute("role")).toBeNull();
+    expect(refusal?.textContent).toBe(
+      "To sign someone else out everywhere, sign in again first. Platehouse checks that you are still allowed in when you sign in. No session was ended and no API token was revoked. Sign in again",
+    );
+  });
+
+  test("with a refusal on screen, Cancel and a second refusal still put focus in the right place", async () => {
+    state.signInRequired = true;
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    const refusal = () => document.querySelector("[data-sign-out-refused]");
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(refusal()).not.toBeNull();
+
+    await click(button(gone));
+    expect(refusal()).not.toBeNull();
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+
+    // A failure that is not a refusal stays in the dialog.
+    failing.add("POST /app/api/users/sign-out");
+    await click(button(gone));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()?.querySelector('[role="alert"]')).not.toBeNull();
+    failing.delete("POST /app/api/users/sign-out");
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+
+    await click(button(gone));
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(refusal()).not.toBeNull();
+    expect(document.activeElement).toBe(refusal());
+  });
+
+  test("Cancel puts focus on the section heading when the person has gone from the list", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    expect(document.activeElement?.tagName).toBe("H2");
+    expect(document.activeElement?.textContent).toBe("Sign out everywhere");
+  });
+
+  test("Cancel after a failed sign-out puts focus on the section heading when the person has gone", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    const releaseSignOut = hold("POST /app/api/users/sign-out");
+    failing.add("POST /app/api/users/sign-out");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    await releaseSignOut();
+    expect(dialog()?.querySelector('[role="alert"]')).not.toBeNull();
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    expect(document.activeElement?.tagName).toBe("H2");
+    expect(document.activeElement?.textContent).toBe("Sign out everywhere");
+  });
+
+  test("a refused Sign out puts focus on the refusal when the person has gone from the list", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    const releaseSignOut = hold("POST /app/api/users/sign-out");
+    state.signInRequired = true;
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    await releaseSignOut();
+    expect(dialog()).toBeNull();
+    expect(document.querySelector("[data-sign-out-refused]")).not.toBeNull();
+    expect(document.activeElement).toBe(document.querySelector("[data-sign-out-refused]"));
+  });
+
+  test("a person leaving the list after Cancel passes focus to the neighbouring person's Sign out button", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    expect(document.activeElement).toBe(
+      button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere"),
+    );
+  });
+
+  test("the last person leaving the list after Cancel passes focus to the section heading", async () => {
+    state.users = [
+      {
+        subject: "subject-gone",
+        name: "Synthetic Gone",
+        sessions: 1,
+        tokens: 0,
+        you: false,
+      },
+    ];
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    expect(document.activeElement?.tagName).toBe("H2");
+    expect(document.activeElement?.textContent).toBe("Sign out everywhere");
+  });
+
+  test("a person leaving the list does not move focus that is somewhere else", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+    const name = labelled<HTMLInputElement>("Token name");
+    await act(async () => name.focus());
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    expect(document.activeElement).toBe(name);
+  });
+
+  test("a successful sign-out puts focus on the section heading", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    await show("/settings", <SettingsPage />);
+    const open = button("Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere");
+    // A browser focuses the button it presses, so the row is the last to hold focus.
+    await act(async () => open.focus());
+    await click(open);
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    const at = document.activeElement;
+    expect(at?.tagName).toBe("H2");
+    expect(at?.textContent).toBe("Sign out everywhere");
+    // The list read after the sign-out takes the row away, and focus stays.
+    await releaseList();
+    expect(open.isConnected).toBe(false);
+    expect(document.activeElement).toBe(at);
   });
 
   test("Sign out everywhere sends revokeUnknownTokens false when the second box is not ticked", async () => {
@@ -1950,7 +2236,7 @@ describe("the settings page", () => {
     });
     const alert = document.querySelector("[data-sign-out-refused]");
     expect(alert?.textContent).toContain(
-      "To revoke tokens made by an unknown user, sign in again first.",
+      "To revoke tokens made by an unknown user, sign in again first. No session was ended and no API token was revoked.",
     );
     expect(link("Sign in again").getAttribute("href")).toBe("/auth/login?next=/settings");
     expect(signOutStatus()).toBe("");
@@ -2162,6 +2448,15 @@ describe("the trash", () => {
     expect(text().split("It is being deleted now and cannot be restored.")).toHaveLength(3);
   });
 
+  test("Empty trash's dialog is described by its message", async () => {
+    await show("/trash", <TrashPage />);
+    await click(button("Empty trash"));
+    expect(dialog()).not.toBeNull();
+    expect(description(dialog())).toBe(
+      "All 2 models in the trash are deleted for good, with their files. This cannot be undone.",
+    );
+  });
+
   test("an Empty trash in flight cannot be cancelled", async () => {
     await show("/trash", <TrashPage />);
     const release = hold("POST /app/api/trash/empty");
@@ -2280,6 +2575,8 @@ describe("the trash", () => {
     };
     const statusLine = () => document.querySelector<HTMLElement>('[role="status"]');
     const reads = () => callsTo("GET", "/app/api/trash").length;
+    /** How many times the page says s. */
+    const times = (s: string) => text().split(s).length - 1;
     async function confirmEmpty() {
       await click(button("Empty trash"));
       await click(button("Empty trash", dialog() as HTMLElement));
@@ -2363,7 +2660,7 @@ describe("the trash", () => {
       expect(text()).not.toContain("Broken clip");
     });
 
-    test("a page opened while the job runs shows it without taking focus, and ends with the right counts", async () => {
+    test("a page opened while the job runs shows it without taking focus, and ends saying it has finished", async () => {
       state.trash = state.trash.map((m) => ({ ...m, purgeStarted: true }));
       emptying = true;
       await show("/trash", <TrashPage />);
@@ -2377,9 +2674,100 @@ describe("the trash", () => {
       recorded.stop();
       expect(recorded.seen).toEqual([
         EMPTYING,
-        "Deleted 1 model for good. 1 model could not be deleted and stays in the trash; the next purge tries again.",
+        "Empty trash has finished. 1 model could not be deleted and stays in the trash; the next purge tries again.",
       ]);
       expect(document.activeElement).toBe(document.body);
+    });
+
+    test("a page opened after part of the job ran does not count models it never saw", async () => {
+      // Three were marked; the job has already deleted two.
+      state.trash = trashOf(3)
+        .map((m) => ({ ...m, purgeStarted: true }))
+        .slice(2);
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Empty trash has finished.");
+      expect(text()).not.toContain("Deleted");
+    });
+
+    test("the page that started Empty trash keeps its count after a page change", async () => {
+      state.trash = trashOf(101);
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      await click(pageLink(2));
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 101 models for good.");
+    });
+
+    test("a page change during the job keeps the emptying sentence on screen once", async () => {
+      state.trash = trashOf(101).map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      await click(pageLink(2));
+      expect(document.activeElement).toBe(statusLine());
+      expect(statusLine()?.textContent).toBe("Page 2 of 2");
+      expect(times(EMPTYING)).toBe(1);
+      finishEmptying();
+      await pollOnce();
+      expect(times(EMPTYING)).toBe(0);
+    });
+
+    test("a restore during the job keeps the emptying sentence on screen, outside the status line", async () => {
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      // Trashed after Empty trash was confirmed, so the job leaves it alone.
+      state.trash = [
+        ...state.trash,
+        {
+          id: "m-trashed-later",
+          name: "Unseen bracket",
+          creator: null,
+          trashedAt: state.now,
+          purgeAt: "2026-12-12T12:00:00.000Z",
+          purgeStarted: false,
+        },
+      ];
+      await pollOnce();
+      await click(button("Restore Unseen bracket"));
+      expect(statusLine()?.textContent).toBe(
+        "Restored. The model is back in the library with its files, tags and collections.",
+      );
+      expect(times(EMPTYING)).toBe(1);
+      expect(statusLine()?.textContent).not.toContain(EMPTYING);
+    });
+
+    test("right after this page's Empty trash, the emptying sentence is on the page once", async () => {
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      expect(times(EMPTYING)).toBe(1);
+    });
+
+    test("a page opened mid-job shows the emptying sentence once", async () => {
+      state.trash = state.trash.map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      expect(times(EMPTYING)).toBe(1);
+    });
+
+    test.each<[string, Record<string, unknown>]>([
+      ["missing", {}],
+      ["not a date", { at: "soon" }],
+      ["null", { at: null }],
+      ["a number", { at: 1764000000000 }],
+    ])("a 202 whose time is %s still ends the job and stops reading", async (_, answerAt) => {
+      emptyAnswerAt = answerAt;
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 2 models for good.");
+      const after = reads();
+      await pollOnce();
+      await pollOnce();
+      expect(reads()).toBe(after);
     });
 
     test("a listing read before Empty trash answered, arriving after it, does not end the job", async () => {
@@ -2445,11 +2833,350 @@ describe("the trash", () => {
       expect(callsTo("GET", "/app/api/trash")).toHaveLength(2);
     });
 
+    /** A model trashed after the job was queued, so the job leaves it alone. */
+    function trashLater() {
+      state.trash = [
+        ...state.trash,
+        {
+          id: "m-trashed-later",
+          name: "Unseen bracket",
+          creator: null,
+          trashedAt: state.now,
+          purgeAt: "2026-12-12T12:00:00.000Z",
+          purgeStarted: false,
+        },
+      ];
+    }
+
+    /** This page's Empty trash of three models, of which the job has deleted gone. */
+    async function emptyThree(gone: number) {
+      state.trash = trashOf(3);
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      state.trash = state.trash.slice(gone);
+    }
+
+    test("a second Empty trash during the job counts what both delete", async () => {
+      await emptyThree(2);
+      trashLater();
+      await pollOnce();
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 4 models for good.");
+    });
+
+    test("a second Empty trash during the job counts what both delete, less a model that stays", async () => {
+      await emptyThree(2);
+      trashLater();
+      await pollOnce();
+      await confirmEmpty();
+      finishEmptying(1);
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe(
+        "Deleted 3 models for good. 1 model could not be deleted and stays in the trash; the next purge tries again.",
+      );
+    });
+
+    test("a second Empty trash with nothing new in the trash keeps the first one's count", async () => {
+      await emptyThree(2);
+      await pollOnce();
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
+    test("Empty trash during a job this page did not start claims no count", async () => {
+      // Three were marked; the job has already deleted one.
+      state.trash = trashOf(3)
+        .map((m) => ({ ...m, purgeStarted: true }))
+        .slice(1);
+      emptying = true;
+      trashLater();
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Empty trash has finished.");
+    });
+
+    test("a second Empty trash before the job deleted anything counts each model once", async () => {
+      await emptyThree(0);
+      trashLater();
+      await pollOnce();
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 4 models for good.");
+    });
+
+    test("when the first job ends while the second Empty trash is in flight, each says its own count", async () => {
+      await emptyThree(0);
+      trashLater();
+      await pollOnce();
+      const release = hold("POST /app/api/trash/empty");
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+      await release();
+      expect(statusLine()?.textContent).toBe(EMPTYING);
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 1 model for good.");
+    });
+
+    test("a second Empty trash from a list read before the first one counts no model twice", async () => {
+      state.trash = trashOf(3);
+      await show("/trash", <TrashPage />);
+      failing.add("GET /app/api/trash");
+      await confirmEmpty();
+      await confirmEmpty();
+      failing.delete("GET /app/api/trash");
+      await pollOnce();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
+    test("a second Empty trash before the first one's read lands counts no model twice", async () => {
+      state.trash = trashOf(3);
+      await show("/trash", <TrashPage />);
+      parkedTrash = [];
+      await confirmEmpty();
+      expect(parkedTrash).toHaveLength(1);
+      await confirmEmpty();
+      await act(async () => {
+        for (const answer of parkedTrash ?? []) answer();
+      });
+      await settle();
+      parkedTrash = null;
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
+    test("a second Empty trash that fails leaves the first one's job and count as they were", async () => {
+      await emptyThree(2);
+      trashLater();
+      await pollOnce();
+      failing.add("POST /app/api/trash/empty");
+      await confirmEmpty();
+      await click(button("Cancel", dialog() as HTMLElement));
+      expect(times(EMPTYING)).toBe(1);
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
+    test("a second Empty trash that marks nothing still ends with the first one's count", async () => {
+      await emptyThree(2);
+      await pollOnce();
+      await click(button("Empty trash"));
+      // The job deletes the last model while the dialog is open.
+      finishEmptying();
+      await click(button("Empty trash", dialog() as HTMLElement));
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
     test("a page opened with no job running says nothing", async () => {
       await show("/trash", <TrashPage />);
       await pollOnce();
       expect(statusLine()?.textContent).toBe("");
       expect(reads()).toBe(1);
+    });
+
+    test("a poll that fails while the pager's next page is loading leaves focus to that page", async () => {
+      state.trash = trashOf(101).map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      parkedTrash = [];
+      await click(pageLink(2));
+      expect(parkedTrash).toHaveLength(1);
+      // The page's own read is still on its way when a poll of it fails.
+      failing.add("GET /app/api/trash");
+      await pollOnce();
+      failing.delete("GET /app/api/trash");
+      await act(async () => parkedTrash?.[0]?.());
+      await settle();
+      parkedTrash = null;
+      expect(document.activeElement).toBe(statusLine());
+      expect(statusLine()?.textContent).toBe("Page 2 of 2");
+    });
+
+    test("a poll's failed refresh after a page change moves no focus", async () => {
+      state.trash = trashOf(101).map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      await click(pageLink(2));
+      const restore = button("Restore Model 100");
+      await act(async () => restore.focus());
+      failing.add("GET /app/api/trash");
+      await pollOnce();
+      expect(document.activeElement).toBe(restore);
+      expect(text()).toContain("Could not refresh. This is the last list that loaded.");
+    });
+
+    /** A page opened on n trashed models while the job deletes them all. */
+    async function showEmptying(n: number) {
+      state.trash = trashOf(n).map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+    }
+
+    /** Puts focus on el, as Tab does (click() in jsdom moves no focus). */
+    async function focusOn(el: HTMLElement) {
+      await act(async () => el.focus());
+      expect(document.activeElement).toBe(el);
+    }
+
+    const errorAlert = () => document.querySelector<HTMLElement>('.studio-panel > [role="alert"]');
+
+    test("a failed page change keeps focus on its error until the list loads, then on the status line", async () => {
+      await showEmptying(101);
+      failing.add("GET /app/api/trash");
+      await focusOn(pageLink(2));
+      await click(pageLink(2));
+      const failure = document.activeElement;
+      expect(failure?.textContent).toBe("This is unavailable right now. Try again in a moment.");
+      await pollOnce();
+      expect(document.activeElement).toBe(failure);
+      failing.delete("GET /app/api/trash");
+      await pollOnce();
+      expect(text()).toContain("Model 100");
+      expect(failure?.isConnected).toBe(false);
+      expect(document.activeElement).toBe(statusLine());
+    });
+
+    test("when a failed page change recovers, focus the user moved meanwhile stays", async () => {
+      await showEmptying(101);
+      failing.add("GET /app/api/trash");
+      await click(pageLink(2));
+      await focusOn(button("Empty trash"));
+      failing.delete("GET /app/api/trash");
+      await pollOnce();
+      expect(text()).toContain("Model 100");
+      expect(document.activeElement).toBe(button("Empty trash"));
+    });
+
+    test("when the list shrinks to one page, focus on a page link goes to the status line", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(document.querySelector("nav.ph-pager")).toBeNull();
+      expect(document.activeElement).toBe(statusLine());
+    });
+
+    test("when the focused page link goes and other pages stay, focus goes to the status line", async () => {
+      await showEmptying(301);
+      await focusOn(pageLink(4));
+      state.trash = state.trash.slice(0, 150);
+      await pollOnce();
+      expect(pageLink(2).isConnected).toBe(true);
+      expect(document.activeElement).toBe(statusLine());
+    });
+
+    test("a page link reached through the rows still gives focus to the status line", async () => {
+      await showEmptying(101);
+      await focusOn(button("Restore Model 99"));
+      await focusOn(pageLink(2));
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(document.activeElement).toBe(statusLine());
+    });
+
+    test("a row reached after the page links gives focus to the row beside it", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      await focusOn(button("Restore Model 99"));
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(document.activeElement).toBe(button("Restore Model 49"));
+    });
+
+    test("a page link followed from the keyboard ends on the page line", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      await click(pageLink(2));
+      expect(document.activeElement).toBe(statusLine());
+      expect(statusLine()?.textContent).toBe("Page 2 of 2");
+    });
+
+    test("when the pager goes while the dialog is open, focus stays in the dialog and then goes where it sends it", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      await click(button("Empty trash"));
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(document.querySelector("nav.ph-pager")).toBeNull();
+      expect(dialog()?.contains(document.activeElement)).toBe(true);
+      await press(document.activeElement as Element, "Escape");
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(button("Empty trash"));
+    });
+
+    test("when the pager goes as the dialog closes, focus goes where the dialog sends it", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      await click(button("Empty trash"));
+      parkedTrash = [];
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(parkedTrash).toHaveLength(1);
+      const seen: string[] = [];
+      const observer = new MutationObserver(() => {
+        const pager = document.querySelector("nav.ph-pager") !== null;
+        seen.push(`dialog ${dialog() !== null}, pager ${pager}`);
+      });
+      observer.observe(container, { childList: true, subtree: true });
+      // One act, so React renders the new list and the closed dialog together.
+      await act(async () => {
+        parkedTrash?.[0]?.();
+        for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+      });
+      await settle();
+      observer.disconnect();
+      expect(new Set(seen)).toEqual(new Set(["dialog false, pager false"]));
+      expect(document.activeElement).toBe(button("Empty trash"));
+    });
+
+    test("a failed refresh is announced once, however many polls fail, and moves no focus", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      failing.add("GET /app/api/trash");
+      await pollOnce();
+      const alert = errorAlert();
+      expect(alert?.textContent ?? "").toContain(
+        "Could not refresh. This is the last list that loaded.",
+      );
+      expect(document.activeElement).toBe(pageLink(2));
+      const changes: MutationRecord[] = [];
+      const observer = new MutationObserver((records) => changes.push(...records));
+      observer.observe(container, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+      });
+      await pollOnce();
+      await pollOnce();
+      observer.disconnect();
+      expect(changes).toEqual([]);
+      expect(errorAlert()).toBe(alert);
+      expect(document.activeElement).toBe(pageLink(2));
+    });
+
+    test("a first load that fails is announced", async () => {
+      failing.add("GET /app/api/trash");
+      await show("/trash", <TrashPage />);
+      expect(announced()).toBe("This is unavailable right now. Try again in a moment.");
+      expect(document.activeElement).toBe(document.body);
     });
   });
 

@@ -65,6 +65,7 @@ import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } fr
 import { Link, useSearchParams } from "react-router";
 import { useI18n } from "../i18n/I18n";
 import { AppApiError, appApi } from "../settings/api";
+import { focusFirst, focusLost } from "../settings/focus";
 import { type PrinterChoice, PrinterSwitch, usePrinterChoice } from "../settings/PrinterSwitch";
 import { menuIsOpen } from "../shell/MenuButton";
 import { MAX_QUERY } from "../shell/TopBar";
@@ -234,7 +235,11 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
   );
   /** Bumped by the notice's Try again: a quiet reload, so it is not part of `asked`. */
   const [quietAttempt, setQuietAttempt] = useState(0);
-  /** The notice's Try again was clicked: once the notice goes, focus is owed to the count. */
+  /**
+   * The notice's Try again was clicked: if its button goes with focus on it, focus is owed to
+   * the count, the heading of an empty library, or the signed-out sentence. A load that is not
+   * quiet ends this.
+   */
   const retriedNotice = useRef(false);
   /** Bumped after a bulk action: the grid reloads in place, keeping the cards shown. */
   const [changedKey, setChangedKey] = useState(0);
@@ -252,6 +257,9 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
   /** A pager link was followed: focus the count once the new page is in. */
   const focusCount = useRef(false);
   const count = useRef<HTMLParagraphElement>(null);
+  const pageHeading = useRef<HTMLHeadingElement>(null);
+  /** The notice's signed-out sentence, which has no Try again beside it. */
+  const noticeSignedOut = useRef<HTMLParagraphElement>(null);
   /** The failed block's Try again: focus lands here when a load fails. */
   const tryAgain = useRef<HTMLButtonElement>(null);
   const signedOutText = useRef<HTMLParagraphElement>(null);
@@ -569,6 +577,8 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
     if (quiet) focusCount.current = false;
     loadedFor.current = asked;
     if (!quiet) {
+      // The notice goes because of this load, not its Try again: focus is not owed to that.
+      retriedNotice.current = false;
       setLoad({ state: "loading" });
       setRefreshFailed(null);
     } else {
@@ -651,13 +661,18 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
     if (load.state === "ready") count.current?.focus();
   }, [load]);
 
-  // The notice's Try again goes with the notice once a good answer is in. If
-  // focus was on it, focus would fall to the page (#470), so the count takes it.
+  // The notice's Try again goes once a good answer is in, or when the retry
+  // ends signed out. If focus was on it, focus would fall to the page (#470,
+  // #533): after a good answer the count takes it, or the heading when an empty
+  // library has no count; signed out, the sentence does. After any other
+  // failure the button stays, and so does focus.
   useEffect(() => {
-    if (refreshFailed !== null || !retriedNotice.current) return;
+    if (!retriedNotice.current) return;
+    if (refreshFailed !== null && !refreshFailed.signedOut) return;
     retriedNotice.current = false;
-    const at = document.activeElement;
-    if (at === null || at === document.body) count.current?.focus();
+    if (!focusLost()) return;
+    if (refreshFailed === null) focusFirst([count.current, pageHeading.current]);
+    else noticeSignedOut.current?.focus();
   }, [refreshFailed]);
 
   /** A link that reloads the grid in this tab: focus goes to the count once it is in. */
@@ -736,7 +751,9 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
   return (
     <DropZone onFiles={(files) => onFiles?.(files)}>
       <div className="studio-page-head">
-        <h1>{heading}</h1>
+        <h1 ref={pageHeading} tabIndex={-1}>
+          {heading}
+        </h1>
         {shownPrinter !== null && shownPrinter.printer !== "" ? (
           <PrinterSwitch
             printer={shownPrinter.printer}
@@ -851,7 +868,9 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
       {refreshFailed === null ? null : (
         <div role="alert" className="studio-alert studio-alert-alert">
           {refreshFailed.signedOut ? (
-            <p>{t("common.signedOut")}</p>
+            <p ref={noticeSignedOut} tabIndex={-1}>
+              {t("common.signedOut")}
+            </p>
           ) : (
             <>
               <p key={refreshFailed.n}>{t("library.refreshFailed")}</p>

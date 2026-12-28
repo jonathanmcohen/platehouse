@@ -7,28 +7,36 @@
 // starts unticked, so revoking a person's scripts is always a choice. A
 // second box, shown only while tokens with no recorded maker exist (made
 // before Platehouse 0.1.1), revokes those too. It is unticked on every open,
-// and since any member may have made them it can stop a shared script.
+// and a note beside it, its description, says that any member may have made
+// them, so it can stop a shared script.
 //
 // Every signed-in user may use it, but signing someone else out needs a
 // sign-in in the last few minutes: the server refuses it otherwise with
-// sign_in_required, and the page says so with a Sign in again link. Revoking
-// tokens with no recorded maker needs that fresh sign-in for anyone, yourself
-// included, and has its own wording. After a change the status line says
-// what was ended, naming the count of each box that was ticked, the list is
-// read again, and so is the token list (onTokensRevoked) when tokens were
-// revoked. Signing yourself out everywhere ends this session too, so the
-// page says so and offers a Sign in link instead of reading the list again.
-// Focus goes to the section heading after the dialog closes, since the row's
-// own button may be gone.
+// sign_in_required, before anything is ended or revoked, and the page says
+// both with a Sign in again link. Revoking tokens with no recorded maker
+// needs that fresh sign-in for anyone, yourself included, and has its own
+// wording. After a change the status line says what was ended, naming the
+// count of each box that was ticked, the list is read again, and so is the
+// token list (onTokensRevoked) when tokens were revoked. Signing yourself out
+// everywhere ends this session too, so the page says so and offers a Sign in
+// link instead of reading the list again.
+// When the dialog closes, focus goes where the outcome is: Cancel puts it back
+// on that person's Sign out button, or on the section heading when the row has
+// gone from the list meanwhile, a sign-out on the section heading, since the
+// row's own button may be gone, and a refusal on the refusal itself. The
+// refusal is not a live region: focus landing on it is what reads it out.
+// A row that leaves the list while it holds focus passes it to a neighbouring
+// row's Sign out button, else to the section heading (useRowFocus in ./focus).
 //
 // A person is always named with their OIDC subject beside their name, in the
 // row, the button label, the confirmation and the status line (PR #364
 // review): display names come from the issuer and need not be unique, and
 // signing out the wrong person, or revoking their tokens, cannot be undone.
-import { Fragment, type ReactNode, useId, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useId, useRef, useState } from "react";
 import { type I18n, useI18n } from "../i18n/I18n";
 import { appApi, needsSignIn, SIGN_IN_AGAIN_URL, useAppApi } from "./api";
 import { ConfirmDialog } from "./Dialog";
+import { useRowFocus } from "./focus";
 
 /** One user as GET /app/api/users lists them. */
 export interface KnownUser {
@@ -107,10 +115,29 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
   /** Set after a sign-out refused for an older sign-in; true when it was the unknown-token box that needed it. */
   const [signInNeeded, setSignInNeeded] = useState<null | { unknown: boolean }>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  /** Where focus goes when the dialog closes; each way of closing it sets its own. */
+  const closeFocus = useRef<HTMLElement | null>(null);
+  // Runs when the refusal appears, before the closing dialog moves focus. It
+  // must keep one identity: React calls a new ref callback again on every
+  // render, which would take closeFocus back from the button just pressed.
+  const refusalRef = useCallback((el: HTMLParagraphElement | null) => {
+    if (el !== null) closeFocus.current = el;
+  }, []);
   const boxId = useId();
   const unknownBoxId = useId();
+  const unknownNoteId = useId();
   const users = list.data?.users ?? [];
   const unknownTokens = list.data?.unknownTokens ?? 0;
+  const focus = useRowFocus(
+    users.map((user) => user.subject),
+    heading,
+  );
+
+  function cancel() {
+    // The row can leave the list while its dialog is open, taking its button.
+    if (closeFocus.current?.isConnected !== true) closeFocus.current = heading.current;
+    setAsking(null);
+  }
 
   function shown(user: KnownUser): string {
     const label = userLabel(t, user);
@@ -137,6 +164,7 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
       setSignInNeeded({ unknown: unknown && user.you });
       return;
     }
+    closeFocus.current = heading.current;
     setAsking(null);
     if (user.you) {
       setStatus({ text: t("signOut.doneSelf"), self: true });
@@ -175,9 +203,14 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
         ) : null}
       </p>
       {signInNeeded !== null ? (
-        <p role="alert" className="studio-alert studio-alert-alert" data-sign-out-refused>
+        <p
+          ref={refusalRef}
+          tabIndex={-1}
+          className="studio-alert studio-alert-alert"
+          data-sign-out-refused
+        >
           {t(signInNeeded.unknown ? "signOut.signInRequiredUnknown" : "signOut.signInRequired")}{" "}
-          <a href={SIGN_IN_AGAIN_URL}>{t("signOut.signInAgain")}</a>
+          {t("signOut.nothingChanged")} <a href={SIGN_IN_AGAIN_URL}>{t("signOut.signInAgain")}</a>
         </p>
       ) : null}
       {list.error === undefined ? null : (
@@ -194,16 +227,22 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
       {users.length > 0 ? (
         <ul className="studio-list">
           {users.map((user) => (
-            <li key={user.subject} className="studio-list-item">
+            <li
+              key={user.subject}
+              className="studio-list-item"
+              onFocus={focus.focusIn(user.subject)}
+            >
               <div className="studio-row">
                 <strong>
                   <UserName user={user} />
                 </strong>
                 <button
+                  ref={focus.control(user.subject)}
                   type="button"
                   className="studio-button ph-small ph-button-danger"
                   aria-label={t("signOut.buttonLabel", { name: shown(user) })}
-                  onClick={() => {
+                  onClick={(event) => {
+                    closeFocus.current = event.currentTarget;
                     setRevokeTokens(false);
                     setRevokeUnknown(false);
                     setAsking(user);
@@ -225,30 +264,38 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
           message={t("signOut.confirmMessage", { name: shown(asking) })}
           confirmLabel={t("signOut.confirm")}
           onConfirm={() => signOut(asking)}
-          onCancel={() => setAsking(null)}
-          returnFocusTo={heading}
+          onCancel={cancel}
+          returnFocusTo={closeFocus}
         >
-          <p>
+          <div className="ph-check">
             <input
               id={boxId}
               type="checkbox"
               checked={revokeTokens}
               onChange={(event) => setRevokeTokens(event.currentTarget.checked)}
-            />{" "}
-            <label htmlFor={boxId}>{t("signOut.revokeTokens", { tokens: asking.tokens })}</label>
-          </p>
+            />
+            <div>
+              <label htmlFor={boxId}>{t("signOut.revokeTokens", { tokens: asking.tokens })}</label>
+            </div>
+          </div>
           {unknownTokens > 0 ? (
-            <p>
+            <div className="ph-check">
               <input
                 id={unknownBoxId}
                 type="checkbox"
+                aria-describedby={unknownNoteId}
                 checked={revokeUnknown}
                 onChange={(event) => setRevokeUnknown(event.currentTarget.checked)}
-              />{" "}
-              <label htmlFor={unknownBoxId}>
-                {t("signOut.revokeUnknown", { tokens: unknownTokens })}
-              </label>
-            </p>
+              />
+              <div>
+                <label htmlFor={unknownBoxId}>
+                  {t("signOut.revokeUnknown", { tokens: unknownTokens })}
+                </label>
+                <p id={unknownNoteId}>
+                  {t("signOut.revokeUnknownNote", { tokens: unknownTokens })}
+                </p>
+              </div>
+            </div>
           ) : null}
         </ConfirmDialog>
       )}

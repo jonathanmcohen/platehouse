@@ -28,6 +28,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - The upload dialog now keeps Tab and Shift+Tab inside it, like the other dialogs ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - More tags no longer announces "expanded" or "collapsed"; its label already says which ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - The server's render code and its inbox watcher are split into smaller files, and their design notes moved to a README beside the code. Nothing they do changes ([#419](https://github.com/jonathanmcohen/platehouse/issues/419), [#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- Sign out everywhere's second box has a short label, with its warning as a note beside the box, and the text of both boxes wraps beside them when zoomed in. A refused sign-out says that no session was ended and no API token was revoked, and takes focus; Cancel puts focus back on that person's Sign out button. Each confirmation dialog is described by its message, so a screen reader reads it on opening ([#513](https://github.com/jonathanmcohen/platehouse/issues/513)).
 
 ### Fixed
 
@@ -48,7 +49,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - The MakerWorld description upgrade stops with time to spare when a lock renewal fails and the next one hangs, instead of only once the lock has run out ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
 - When an import stops because the Manyfold token cannot be renewed, the report now lists the files already uploaded for the model it stopped on ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
 - A .3mf plate's 3D view now finds model parts whose names use non-ASCII characters, percent-encoding or different letter case, as written by tools other than Bambu Studio ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
-- A page that fails to show now says so, with Reload and a link to the library, instead of leaving a blank window. The sidebar and any uploads in progress keep working, and choosing another page recovers ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- A page that fails to show now says so, with Reload and a link to the library, instead of leaving a blank window. The sidebar and any uploads in progress keep working, and choosing a page in the sidebar, the same one included, tries again ([#492](https://github.com/jonathanmcohen/platehouse/issues/492), [#535](https://github.com/jonathanmcohen/platehouse/issues/535)).
 - The upload summary is now announced for files that resumed by themselves after the connection came back ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - If the library cannot be refreshed after an upload or a bulk action, the cards stay on screen with a message and Try again, so keyboard focus is not lost ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - Empty trash's confirmation says "on every page" only when the trash has more than one page ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
@@ -56,6 +57,11 @@ All notable changes to Platehouse are recorded here. The format follows
 - French and Spanish: the queued-estimate message reads "pour le plateau 2" and "para la placa 2" ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - A storage server that sends part of a file short, or longer than it said, now stops the MakerWorld description upgrade as an outage, to be tried again later, instead of skipping the file ([#511](https://github.com/jonathanmcohen/platehouse/issues/511)).
 - Empty trash answers that it is emptying even when the server cannot read the time right after queueing it, instead of reporting an error ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- A Trash page opened while Empty trash was running now ends with "Empty trash has finished." instead of a count of only the models it saw go, which could be far fewer than were deleted. Choosing Empty trash again while the first one still runs, on the page that started it, now ends with a count of every model the two deleted ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- While Empty trash runs, the Trash page keeps saying so after a restore or a page change, until the job ends. Keyboard focus no longer falls to the page when a page that failed to load comes back, or when the page link that has focus goes because the trash now has fewer pages ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- When the Trash page cannot load or refresh its list, a screen reader now announces it ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- Focus no longer falls to the page when the library's Try again ends signed out or finds the library empty, or when the upload dialog closes over a page that failed to show ([#533](https://github.com/jonathanmcohen/platehouse/issues/533)).
+- Spanish and French: the messages for a sandbox that is off translate "sandbox", and Spanish says "kernel" and "motor de contenedores" throughout ([#517](https://github.com/jonathanmcohen/platehouse/issues/517)).
 
 ### Security
 

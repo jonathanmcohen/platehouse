@@ -21,8 +21,9 @@
 // Shift+Tab wrap inside the panel, the page behind it is inert
 // (useInertOutside) so a screen reader stays inside it, Escape closes it
 // (handled on the document, as focus can sit on the body), and focus goes
-// back where it was. Pressing the backdrop keeps focus in the
-// dialog. Closing while files are still sending only hides it: the uploads go on, and every row
+// back where it was, or to the main area when that is gone. Pressing the
+// backdrop keeps focus in the dialog. Closing while files are still sending
+// only hides it: the uploads go on, and every row
 // still sending, failed or not yet sent is there when it is opened again (a
 // row that went in is cleared when its round ends while hidden). Files that
 // are not a supported type are listed with the reason and never sent.
@@ -70,7 +71,7 @@ import {
 import { Link, useInRouterContext } from "react-router";
 import { ENGLISH_I18N, type I18n, useI18n } from "../i18n/I18n";
 import "../settings/organise.css";
-import { wrapTab } from "../settings/focus";
+import { focusFirst, wrapTab } from "../settings/focus";
 import { useInertOutside } from "../settings/useInertOutside";
 import "./upload.css";
 import { droppedFiles } from "./dropped";
@@ -358,13 +359,13 @@ export function UploadDialog({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
-  // Focus moves into the dialog when it opens and back when it closes.
+  // Focus moves into the dialog when it opens and back when it closes. When
+  // the opener went with a page that failed, it goes to the main area.
   useEffect(() => {
     if (!open) return;
     dialog.current?.focus();
     return () => {
-      const back = returnFocus.current;
-      if (back instanceof HTMLElement && back.isConnected) back.focus();
+      focusFirst([returnFocus.current, document.getElementById("ph-content")]);
     };
   }, [open]);
 
