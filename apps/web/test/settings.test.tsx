@@ -2927,6 +2927,36 @@ describe("the trash", () => {
       expect(statusLine()?.textContent).toBe("Deleted 1 model for good.");
     });
 
+    test("a second Empty trash from a list read before the first one counts no model twice", async () => {
+      state.trash = trashOf(3);
+      await show("/trash", <TrashPage />);
+      failing.add("GET /app/api/trash");
+      await confirmEmpty();
+      await confirmEmpty();
+      failing.delete("GET /app/api/trash");
+      await pollOnce();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
+    test("a second Empty trash before the first one's read lands counts no model twice", async () => {
+      state.trash = trashOf(3);
+      await show("/trash", <TrashPage />);
+      parkedTrash = [];
+      await confirmEmpty();
+      expect(parkedTrash).toHaveLength(1);
+      await confirmEmpty();
+      await act(async () => {
+        for (const answer of parkedTrash ?? []) answer();
+      });
+      await settle();
+      parkedTrash = null;
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
     test("a second Empty trash that fails leaves the first one's job and count as they were", async () => {
       await emptyThree(2);
       trashLater();

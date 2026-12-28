@@ -18,9 +18,10 @@
 // Empty trash ends with how many were deleted. A page that only saw the
 // job, such as one opened while it ran, cannot know how many went before
 // it looked, so it ends with "Empty trash has finished.", and it takes no
-// focus. A second Empty trash during the job adds the models it newly marks
-// to the first one's count; during a job the page only saw, it adds no count. Either adds, when some could not be deleted, how many stay for
-// the next purge. Only a listing read at or after the server's time in the
+// focus. Either adds, when some could not be deleted, how many stay for
+// the next purge. A second Empty trash during the job adds the models it
+// newly marks to the first one's count; during a job the page only saw, it
+// adds no count. Only a listing read at or after the server's time in the
 // 202 can end the job: one read before it can arrive after the answer, and
 // would say no job is running. When the 202 has no usable time (the server
 // leaves it out when it cannot read it), the first listing that shows no
@@ -181,7 +182,12 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
    * marked when its dialog opened, not the answer's queued, which counts every
    * marked model still in the trash, the first one's too. The server reads
    * total and purging separately, so that sum can be slightly off when a model
-   * goes between the two reads: a known limit. Null when none is followed.
+   * goes between the two reads: a known limit. A dialog opened on a list read
+   * before since adds none: that list shows the first one's models as not
+   * marked, and they would count twice. A model trashed between
+   * the first dialog's list and that one is then left out, so the count is
+   * low, not high. With since null the page cannot tell, and can still count them
+   * twice. Both are known limits. Null when none is followed.
    */
   const [following, setFollowing] = useState<{
     start: number;
@@ -324,9 +330,12 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
           onClick={() => {
             if (trash.data === undefined || models.length === 0) return;
             emptyReturn.current = emptyButton.current;
+            const since = following?.since ?? null;
+            const readBefore = since !== null && Date.parse(trash.data.readAt) < Date.parse(since);
             setAsking({
               count: trash.data.total,
-              unmarked: Math.max(0, trash.data.total - trash.data.purging),
+              // A list read before the marks of the job followed cannot show them.
+              unmarked: readBefore ? 0 : Math.max(0, trash.data.total - trash.data.purging),
               pageCount: trash.data.pageCount,
               cutoff: trash.data.readAt,
             });
