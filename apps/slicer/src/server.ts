@@ -585,14 +585,14 @@ export function createSlicer(config: SlicerConfig): Slicer {
   const running = new Set<() => void>();
   // The heavy-job lock: the job holding it, or null.
   let holder: Job | null = null;
+  let closed = false;
 
   const track = (): Tracker => {
     let current: (() => void) | null = null;
     // Once killNow has run, the job is over, and once close() has run the
     // server is: a program registered after either is killed at once, so
     // nothing starts outside the lock, and a self-test render that starts
-    // after the kill pass of close() does not run to its time cap. `closed`
-    // is declared further down and is read only when a program registers.
+    // after the kill pass of close() does not run to its time cap.
     let over = false;
     const set = (kill: (() => void) | null) => {
       if (current) running.delete(current);
@@ -789,7 +789,6 @@ export function createSlicer(config: SlicerConfig): Slicer {
   };
   const retry = config.sandboxRetry ?? SANDBOX_RETRY;
   const retryAfter = config.sandboxRetryTimer ?? defaultSandboxRetryTimer;
-  let closed = false;
   let retryTimer: { cancel(): void } | null = null;
   let checkFailures = 0;
   let sandboxCheck: Promise<void> = Promise.resolve();
