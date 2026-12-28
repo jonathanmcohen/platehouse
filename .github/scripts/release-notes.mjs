@@ -25,8 +25,8 @@
 //   node release-notes.mjs publish-check <tag>    refuses unless the tag's draft Release
 //                                                 is ready to publish (RELEASING.md)
 // A refusal is one ::error:: line on stderr. Workflow-command text is encoded
-// (% CR LF), and a refused value is quoted as JSON, so neither can start a
-// line, or a command, of its own in the run's log.
+// (% CR LF, and other control characters as ?), and a refused value is quoted
+// as JSON, so neither can start a line, or a command, of its own in the log.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -44,8 +44,17 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const PLATFORM_PART = /^[a-z0-9_.-]+$/;
 const ORCA_VERSION = /^[0-9A-Za-z.+-]+$/;
 
-/** A message as workflow-command text: %, CR and LF encoded. @param {string} s @returns {string} */
-const commandText = (s) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+/**
+ * A message as workflow-command text: %, CR and LF encoded, and every other
+ * control character as ?, so it cannot rewrite a terminal either.
+ * @param {string} s @returns {string}
+ */
+const commandText = (s) =>
+  s
+    .replace(/%/g, "%25")
+    .replace(/\r/g, "%0D")
+    .replace(/\n/g, "%0A")
+    .replace(/\p{Cc}/gu, "?");
 
 /** @param {unknown} tag @returns {boolean} true only for a plain vX.Y.Z, never an rc */
 export function isReleaseTag(tag) {
@@ -453,7 +462,11 @@ function listReleases() {
   }
   const pages = JSON.parse(r.stdout);
   const releases = Array.isArray(pages) && pages.every(Array.isArray) ? pages.flat() : null;
-  if (!releases?.every((e) => typeof e?.tag_name === "string" && typeof e.draft === "boolean")) {
+  const isRelease = (e) =>
+    typeof e?.tag_name === "string" &&
+    typeof e.draft === "boolean" &&
+    (e.body === null || typeof e.body === "string");
+  if (!releases?.every(isRelease)) {
     throw new Error("gh api's answer is not a list of Releases");
   }
   return releases;

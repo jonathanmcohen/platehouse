@@ -3818,8 +3818,8 @@ test("release-notes draft: a failure working out latest fails before any Release
 test("RELEASING.md describes the draft Release", () => {
   const readme = readFileSync(join(ROOT, "RELEASING.md"), "utf8");
   for (const line of [
-    `latest="$(gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)"`,
-    'gh release edit vX.Y.Z --draft=false --latest="$latest"',
+    `latest="$(set -o pipefail; gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)"`,
+    'gh release edit vX.Y.Z --draft=false --latest="$latest" --repo jonathanmcohen/platehouse',
     "Actions, release-notes, Run workflow",
     "node .github/scripts/release-notes.mjs publish-check vX.Y.Z &&",
   ]) {
@@ -3828,11 +3828,71 @@ test("RELEASING.md describes the draft Release", () => {
   // Chained with &&, so a refusal stops the publish when the block is pasted.
   const at = [
     "node .github/scripts/release-notes.mjs publish-check vX.Y.Z &&\n",
-    'latest="$(gh api',
+    'latest="$(set -o pipefail; gh api',
     "gh release edit vX.Y.Z --draft=false",
   ].map((part) => readme.indexOf(part));
   assert.ok(at[0] >= 0 && at[0] < at[1] && at[1] < at[2], at.join(" "));
-  assert.match(readme, /^ *latest="\$\(gh api .*latest vX\.Y\.Z\)" &&$/m);
+  assert.match(readme, /^ *latest="\$\(set -o pipefail; gh api .*latest vX\.Y\.Z\)" &&$/m);
+});
+
+// The publish block, pasted into bash or zsh as the maintainer would, with the
+// real scripts and a fake gh. It runs in a scratch directory holding a copy of
+// .github/scripts, and the draft links no advisory, so nothing is fetched.
+test("RELEASING.md's publish block stops on a failed tag list, and publishes by it otherwise", () => {
+  const readme = readFileSync(join(ROOT, "RELEASING.md"), "utf8");
+  const blocks = [...readme.matchAll(/^ *```sh\n([\s\S]*?)^ *```$/gm)].map((m) => m[1]);
+  const block = blocks.find((b) => b.includes("publish-check"));
+  const dir = mkdtempSync(join(tmpdir(), "publish-block-"));
+  try {
+    const scripts = join(dir, ".github", "scripts");
+    const bin = join(dir, "bin");
+    mkdirSync(scripts, { recursive: true });
+    mkdirSync(bin);
+    copyFileSync(join(ROOT, ".github", "scripts", "release-notes.mjs"), join(scripts, "release-notes.mjs"));
+    copyFileSync(join(ROOT, ".github", "scripts", "release-gate.mjs"), join(scripts, "release-gate.mjs"));
+    copyFileSync(join(ROOT, ".github", "scripts", "rc-target.mjs"), join(scripts, "rc-target.mjs"));
+    writeFileSync(join(dir, "releases.json"), JSON.stringify([[{ tag_name: "v0.1.2", draft: true, body: "Done." }]]));
+    writeFileSync(
+      join(bin, "gh"),
+      [
+        "#!/usr/bin/env bash",
+        'case "$*" in',
+        '  *releases?per_page*) cat releases.json ;;',
+        // a list cut short: what came through does not hold the highest tag
+        '  *matching-refs*) echo refs/tags/v0.1.1; [ -z "$TAGS_FAIL" ] || exit 1; echo "refs/tags/$HIGHEST" ;;',
+        '  "release edit "*) echo "$*" >> edit.log ;;',
+        "  *) exit 64 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const shells = ["bash", "zsh"].filter((shell) => !spawnSync(shell, ["-c", "true"]).error);
+    assert.ok(shells.includes("bash"));
+    const log = join(dir, "edit.log");
+    const paste = (shell, env) => {
+      rmSync(log, { force: true });
+      const r = spawnSync(shell, ["-c", block.replaceAll("vX.Y.Z", "v0.1.2")], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { PATH: `${bin}:${process.env.PATH}`, ...env },
+      });
+      return { ...r, edit: existsSync(log) ? readFileSync(log, "utf8") : "" };
+    };
+    const edit = (latest) => `release edit v0.1.2 --draft=false --latest=${latest} --repo jonathanmcohen/platehouse\n`;
+    for (const shell of shells) {
+      const failed = paste(shell, { TAGS_FAIL: "1", HIGHEST: "v0.1.2" });
+      assert.notEqual(failed.status, 0, shell);
+      assert.equal(failed.edit, "", shell);
+      for (const [highest, latest] of [["v0.1.2", "true"], ["v0.2.0", "false"]]) {
+        const r = paste(shell, { TAGS_FAIL: "", HIGHEST: highest });
+        assert.equal(r.status, 0, `${shell}: ${r.stderr}`);
+        assert.equal(r.edit, edit(latest), shell);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // docs-pages.yml (#499): the docs site publishes only from the highest plain

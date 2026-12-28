@@ -33,13 +33,13 @@ are in `.github/workflows/`.
 
    ```sh
    node .github/scripts/release-notes.mjs publish-check vX.Y.Z &&
-     latest="$(gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)" &&
-     gh release edit vX.Y.Z --draft=false --latest="$latest"
+     latest="$(set -o pipefail; gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)" &&
+     gh release edit vX.Y.Z --draft=false --latest="$latest" --repo jonathanmcohen/platehouse
    ```
 
    `latest` is true only for the highest release. A backport gets a page too, published with
-   `--latest=false`. Because the page is published after the advisories, a public page never
-   names an unpublished advisory.
+   `--latest=false`. The page is published after the advisories, and `publish-check` checks the
+   ones the draft links before it goes out.
 
    `publish-check` refuses, and so stops the publish, unless there is exactly one draft for the
    tag and no published Release, no TODO comment (`<!-- TODO`) is left, and every advisory of this
@@ -49,6 +49,11 @@ are in `.github/workflows/`.
    workflow event, token permission or job token can see or stop that, so publishing the advisories
    only once both images are out (step 4) is up to you. GitHub's Publish button on the draft skips
    `publish-check`, so publish with the commands above.
+
+   In Security, link each advisory by its page under this repository,
+   `github.com/jonathanmcohen/platehouse/security/advisories/GHSA-...`. A bare GHSA ID or a
+   `github.com/advisories/` link is not checked, so the count `publish-check` prints should match
+   the number of advisories in the Security table.
 
 6. Check that the issues the release fixes are closed.
 

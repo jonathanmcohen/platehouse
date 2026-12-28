@@ -452,6 +452,16 @@ test("the command line: a warning's text is encoded for the workflow command", (
   assert.doesNotMatch(lines[0], /\r/);
 });
 
+// Text from outside must not move the cursor or clear the maintainer's screen.
+test("the command line: other control characters in a message become ?", () => {
+  const r = bodyRun(
+    { TAG: "v0.1.2", PREVIOUS: "v0.1.1" },
+    "## [0.1.2] - unreleased \x00\x07\t\x1b[2J\x7f\x9b|\n\n### Fixed\n\n- a fix\n",
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stderr.endsWith("unreleased ????[2J??|\n"), JSON.stringify(r.stderr));
+});
+
 test("the command line: a refusal is one ::error:: line, its value quoted", () => {
   const r = bodyRun({ TAG: "v0.1.1\n::error::x" });
   assert.equal(r.status, 1, r.stderr);
@@ -545,6 +555,15 @@ test("publishProblems: refuses a TODO comment left in the draft", async () => {
   for (const body of ["<!-- TODO: write this section -->", "a <!--TODO b"]) {
     assert.match((await check([draftFor(body)])).join(), /1 TODO comment/, body);
   }
+});
+
+test("publishProblems: TODO comments first, then the advisories in the draft's order", async () => {
+  const body = `<!-- TODO: a --> <!-- TODO: b --> ${ADVISORIES}/${A} ${ADVISORIES}/${B}`;
+  assert.deepEqual(await check([draftFor(body)], { [B]: { status: 503, advisory: null } }), [
+    "the draft still holds 2 TODO comment(s)",
+    `${A} is not published (HTTP 404 without a token)`,
+    `${B} could not be read (HTTP 503)`,
+  ]);
 });
 
 test("publishProblems: refuses a linked advisory that is not published for the version", async () => {
@@ -663,7 +682,7 @@ test("the command line: publish-check fails when gh does, or its answer is not a
   const failed = publishRun(["v0.1.2"], { env: { GH_EXIT: "4" } });
   assert.equal(failed.status, 1, failed.stderr);
   assert.match(failed.stderr, /^::error::.*exit 4/m);
-  for (const pages of [{ message: "Not Found" }, [[{ tag_name: "v0.1.2" }]]]) {
+  for (const pages of [{ message: "Not Found" }, [[{ tag_name: "v0.1.2" }]], [[{ tag_name: "v0.1.2", draft: true }]], [[draftFor(5)]]]) {
     const r = publishRun(["v0.1.2"], { pages });
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stderr, /^::error::.*not a list of Releases/m);
