@@ -715,8 +715,8 @@ describe("the page", () => {
         });
         expect(said).toEqual([
           "Desactivado. El kernel de este servidor es anterior a Linux 6.12, por lo que las im\u00e1genes, los renderizados de OpenSCAD, las vistas previas de STEP y las estimaciones est\u00e1n desactivados.",
-          "Desactivado. Landlock est\u00e1 desactivado en el kernel de este servidor o el entorno de contenedores lo bloquea, por lo que las im\u00e1genes, los renderizados de OpenSCAD, las vistas previas de STEP y las estimaciones est\u00e1n desactivados.",
-          "Desactivado. Al kernel de este servidor le falta una correcci\u00f3n de Landlock de 2025; actualice el kernel. Hasta entonces, las im\u00e1genes, los renderizados de OpenSCAD, las vistas previas de STEP y las estimaciones est\u00e1n desactivados.",
+          "Desactivado. Landlock est\u00e1 desactivado en el kernel de este servidor o el motor de contenedores lo bloquea, por lo que las im\u00e1genes, los renderizados de OpenSCAD, las vistas previas de STEP y las estimaciones est\u00e1n desactivados.",
+          "Desactivado. Al kernel de este servidor le falta una correcci\u00f3n de Landlock de 2025; actualiza el kernel. Hasta entonces, las im\u00e1genes, los renderizados de OpenSCAD, las vistas previas de STEP y las estimaciones est\u00e1n desactivados.",
           "Desactivado. El kernel de este servidor no ofrece el entorno aislado que necesita, por lo que las im\u00e1genes, los renderizados de OpenSCAD, las vistas previas de STEP y las estimaciones est\u00e1n desactivados.",
         ]);
       });

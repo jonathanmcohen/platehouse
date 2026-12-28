@@ -131,6 +131,56 @@ describe("Spanish and French wording of a time left", () => {
     expect(
       say("es", es, "model.numbers.queuedIn", { plate: plate("es", es), file: "x.3mf" }),
     ).toContain("para la placa 2");
+    const named = (locale: string, messages: Messages) =>
+      say(locale, messages, "activity.plateNamed", { index: 2, name: "Base" });
+    expect(say("fr", fr, "model.numbers.queued", { plate: named("fr", fr) })).toContain(
+      "pour le plateau 2 (Base)",
+    );
+    expect(say("es", es, "model.numbers.queued", { plate: named("es", es) })).toContain(
+      "para la placa 2 (Base)",
+    );
+  });
+});
+
+// Issue #517: the messages for a sandbox that is off say it the same way
+// everywhere, in words of the language.
+describe("Spanish and French sandbox wording", () => {
+  const es = messagesOf(catalogs.get("es") as Record<string, unknown>) as Messages;
+  const fr = messagesOf(catalogs.get("fr") as Record<string, unknown>) as Messages;
+
+  it("no Spanish message says nucleo", () => {
+    const word = `n${String.fromCodePoint(0xfa)}cleo`;
+    const saying = Object.keys(es).filter((key) => (es[key] as string).includes(word));
+    expect(saying).toEqual([]);
+  });
+
+  it("the Spanish kernel fix uses the informal form", () => {
+    for (const key of ["activity.slicer.sandboxOffFix", "activity.slicer.sandboxOffFixShort"]) {
+      expect(es[key]).toContain("actualiza el kernel");
+      expect(es[key]).not.toContain("actualice");
+    }
+  });
+
+  it("the Spanish Landlock messages say motor de contenedores", () => {
+    for (const key of [
+      "activity.slicer.sandboxOffLandlock",
+      "activity.slicer.sandboxOffLandlockShort",
+    ]) {
+      expect(es[key]).toContain("motor de contenedores");
+    }
+  });
+
+  // Only these four: the message for an unsandboxed slicer rightly names the
+  // SLICER_ALLOW_UNSANDBOXED setting.
+  it.each([
+    ["es", "derived.sandboxOffCheck"],
+    ["es", "derived.convertSandboxOffCheck"],
+    ["fr", "derived.sandboxOffCheck"],
+    ["fr", "derived.convertSandboxOffCheck"],
+  ])("%s %s translates sandbox", (locale, key) => {
+    const messages = locale === "es" ? es : fr;
+    expect(messages[key]).toBeTypeOf("string");
+    expect(messages[key]).not.toMatch(/sandbox/i);
   });
 });
 
