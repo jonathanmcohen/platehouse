@@ -3821,9 +3821,18 @@ test("RELEASING.md describes the draft Release", () => {
     `latest="$(gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)"`,
     'gh release edit vX.Y.Z --draft=false --latest="$latest"',
     "Actions, release-notes, Run workflow",
+    "node .github/scripts/release-notes.mjs publish-check vX.Y.Z &&",
   ]) {
     assert.ok(readme.includes(line), line);
   }
+  // Chained with &&, so a refusal stops the publish when the block is pasted.
+  const at = [
+    "node .github/scripts/release-notes.mjs publish-check vX.Y.Z &&\n",
+    'latest="$(gh api',
+    "gh release edit vX.Y.Z --draft=false",
+  ].map((part) => readme.indexOf(part));
+  assert.ok(at[0] >= 0 && at[0] < at[1] && at[1] < at[2], at.join(" "));
+  assert.match(readme, /^ *latest="\$\(gh api .*latest vX\.Y\.Z\)" &&$/m);
 });
 
 // docs-pages.yml (#499): the docs site publishes only from the highest plain

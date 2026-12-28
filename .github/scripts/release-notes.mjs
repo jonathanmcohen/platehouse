@@ -1,11 +1,14 @@
 // The draft Release's body (.github/workflows/release-notes.yml, issue #496).
 //
-// The functions here are pure: they turn a tag, CHANGELOG.md and the two
+// The body functions are pure: they turn a tag, CHANGELOG.md and the two
 // images' facts into the values of .github/release-notes-template.md, and fill
 // it in. The sections only the maintainer can write get a TODO comment; a
 // version with no CHANGELOG section still gets a body, with warnings.
+// publish-check reads the Releases through gh and this repository's advisories
+// from GitHub's API with no token. The maintainer runs it, never a workflow.
 //
-// Command line, used by the workflow (exit 0 done, 1 refused, 2 usage):
+// Command line (exit 0 done, 1 refused, 2 usage), used by the workflow except
+// for publish-check:
 //   node release-notes.mjs is-release-tag <tag>   prints true or false
 //   node release-notes.mjs previous <tag>         tag names on stdin, one per line;
 //                                                 prints the previous release, or nothing
@@ -19,16 +22,20 @@
 //                                                 body, and each warning to stderr as
 //                                                 ::warning::. Refuses a slicer image with
 //                                                 no ORCA_VERSION in its env.
+//   node release-notes.mjs publish-check <tag>    refuses unless the tag's draft Release
+//                                                 is ready to publish (RELEASING.md)
 // A refusal is one ::error:: line on stderr. Workflow-command text is encoded
 // (% CR LF), and a refused value is quoted as JSON, so neither can start a
 // line, or a command, of its own in the run's log.
 
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { compareTags, parseTag } from "./rc-target.mjs";
 
 export const TODO_COMMENT = "<!-- TODO: write this section, or delete it, before publishing -->";
 
+const REPO = "jonathanmcohen/platehouse";
 const APP_IMAGE = "ghcr.io/jonathanmcohen/platehouse";
 const SLICER_IMAGE = "ghcr.io/jonathanmcohen/platehouse-slicer";
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -349,8 +356,124 @@ export function render(template, values) {
   return out;
 }
 
+// A link to one of this repository's advisories; the lookbehind keeps another
+// host that ends in github.com out.
+const ADVISORY_LINK = new RegExp(
+  `(?<![0-9a-z.-])github\\.com/${REPO}/security/advisories/(GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})`,
+  "gi",
+);
+
+/** The IDs of this repository's advisories linked in body, each once. @param {string} body @returns {string[]} */
+export function advisoryLinks(body) {
+  const ids = [...body.matchAll(ADVISORY_LINK)].map((m) => `GHSA${m[1].slice(4).toLowerCase()}`);
+  return [...new Set(ids)];
+}
+
+/**
+ * Reads one of this repository's advisories as the public does: with no token,
+ * so a draft advisory answers 404.
+ * @param {typeof fetch} [fetchImpl]
+ * @returns {(id: string) => Promise<{ status: number; advisory: unknown }>}
+ */
+export function advisoryReader(fetchImpl = globalThis.fetch) {
+  return async (id) => {
+    const res = await fetchImpl(`https://api.github.com/repos/${REPO}/security-advisories/${id}`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "platehouse-publish-check",
+      },
+      redirect: "error",
+    });
+    return { status: res.status, advisory: res.status === 200 ? await res.json() : null };
+  };
+}
+
+const patches = (advisory, version) =>
+  Array.isArray(advisory?.vulnerabilities) &&
+  advisory.vulnerabilities.some(
+    (v) =>
+      typeof v?.patched_versions === "string" &&
+      v.patched_versions.split(",").some((p) => p.trim().replace(/^v/, "") === version),
+  );
+
+async function advisoryProblem(id, version, readAdvisory) {
+  let answer;
+  try {
+    answer = await readAdvisory(id);
+  } catch (err) {
+    return `${id} could not be read (${err instanceof Error ? err.message : String(err)})`;
+  }
+  const { status, advisory } = answer;
+  if (status === 404) return `${id} is not published (HTTP 404 without a token)`;
+  if (status !== 200) return `${id} could not be read (HTTP ${status})`;
+  if (advisory?.state !== "published") return `${id} is ${advisory?.state}, not published`;
+  if (!patches(advisory, version)) return `${id} does not list ${version} as a patched version`;
+  return null;
+}
+
+/**
+ * Why the tag's draft Release is not ready to publish; empty when it is.
+ * @param {{ tag: string; releases: Array<{ tag_name: string; draft: boolean; body: string | null }>; readAdvisory: (id: string) => Promise<{ status: number; advisory: unknown }> }} i
+ * @returns {Promise<string[]>}
+ */
+export async function publishProblems({ tag, releases, readAdvisory }) {
+  if (!isReleaseTag(tag)) throw new Error(`not a vX.Y.Z release tag: ${JSON.stringify(tag)}`);
+  const own = releases.filter((r) => r.tag_name === tag);
+  if (own.some((r) => !r.draft)) return [`the Release for ${tag} is published already`];
+  if (own.length === 0) return [`there is no draft Release for ${tag}`];
+  if (own.length > 1)
+    return [`there are ${own.length} draft Releases for ${tag}; delete all but one`];
+  const body = own[0].body ?? "";
+  const problems = [];
+  const todos = body.match(/<!--\s*TODO/g)?.length ?? 0;
+  if (todos > 0) problems.push(`the draft still holds ${todos} TODO comment(s)`);
+  for (const id of advisoryLinks(body)) {
+    const problem = await advisoryProblem(id, tag.slice(1), readAdvisory);
+    if (problem !== null) problems.push(problem);
+  }
+  return problems;
+}
+
+/** Every Release, drafts included, which only push access to the repository lists. */
+function listReleases() {
+  const r = spawnSync(
+    "gh",
+    ["api", "--paginate", "--slurp", `repos/${REPO}/releases?per_page=100`],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  );
+  if (r.error || r.status !== 0) {
+    throw new Error(
+      `gh api could not list the Releases (${r.error ? r.error.message : `exit ${r.status}`})`,
+    );
+  }
+  const pages = JSON.parse(r.stdout);
+  const releases = Array.isArray(pages) && pages.every(Array.isArray) ? pages.flat() : null;
+  if (!releases?.every((e) => typeof e?.tag_name === "string" && typeof e.draft === "boolean")) {
+    throw new Error("gh api's answer is not a list of Releases");
+  }
+  return releases;
+}
+
+async function publishCheck(tag) {
+  if (!isReleaseTag(tag)) throw new Error(`not a vX.Y.Z release tag: ${JSON.stringify(tag)}`);
+  const releases = listReleases();
+  const problems = await publishProblems({ tag, releases, readAdvisory: advisoryReader() });
+  if (problems.length > 0) {
+    throw new Error(`${tag}'s draft is not ready to publish: ${problems.join("; ")}`);
+  }
+  const draft = releases.find((r) => r.tag_name === tag);
+  const checked = advisoryLinks(draft.body ?? "").length;
+  process.stdout.write(
+    `${tag}: the draft is ready to publish (${checked} advisories of this repository checked)\n`,
+  );
+}
+
 const USAGE =
-  "usage: release-notes.mjs is-release-tag <tag> | previous <tag> | body <template> <changelog> <app-image.json> <slicer-image.json>";
+  "usage: release-notes.mjs is-release-tag <tag> | previous <tag> | body <template> <changelog> <app-image.json> <slicer-image.json> | publish-check <tag>";
 
 function requiredEnv(name) {
   const value = process.env[name];
@@ -380,7 +503,7 @@ function body([templatePath, changelogPath, appPath, slicerPath]) {
   process.stdout.write(out);
 }
 
-function main(argv) {
+async function main(argv) {
   const [mode, ...args] = argv;
   if (mode === "is-release-tag" && args.length === 1) {
     process.stdout.write(`${isReleaseTag(args[0])}\n`);
@@ -399,6 +522,10 @@ function main(argv) {
     body(args);
     return 0;
   }
+  if (mode === "publish-check" && args.length === 1) {
+    await publishCheck(args[0]);
+    return 0;
+  }
   process.stderr.write(`${USAGE}\n`);
   return 2;
 }
@@ -406,7 +533,7 @@ function main(argv) {
 // exitCode, not exit(): exit() can cut off what is still queued for a pipe.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (err) {
     process.stderr.write(
       `::error::${commandText(err instanceof Error ? err.message : String(err))}\n`,

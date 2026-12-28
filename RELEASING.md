@@ -32,13 +32,23 @@ are in `.github/workflows/`.
    it:
 
    ```sh
-   latest="$(gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)"
-   gh release edit vX.Y.Z --draft=false --latest="$latest"
+   node .github/scripts/release-notes.mjs publish-check vX.Y.Z &&
+     latest="$(gh api --paginate repos/jonathanmcohen/platehouse/git/matching-refs/tags/v --jq '.[].ref' | sed -n 's#^refs/tags/##p' | node .github/scripts/release-gate.mjs latest vX.Y.Z)" &&
+     gh release edit vX.Y.Z --draft=false --latest="$latest"
    ```
 
    `latest` is true only for the highest release. A backport gets a page too, published with
    `--latest=false`. Because the page is published after the advisories, a public page never
    names an unpublished advisory.
+
+   `publish-check` refuses, and so stops the publish, unless there is exactly one draft for the
+   tag and no published Release, no TODO comment (`<!-- TODO`) is left, and every advisory of this
+   repository that the draft links is published and lists `X.Y.Z` as a patched version. It reads
+   the advisories with no token, and needs `gh` signed in with push access, since only that lists
+   drafts. Nothing else enforces the order above. An advisory is published on GitHub's page, and no
+   workflow event, token permission or job token can see or stop that, so publishing the advisories
+   only once both images are out (step 4) is up to you. GitHub's Publish button on the draft skips
+   `publish-check`, so publish with the commands above.
 
 6. Check that the issues the release fixes are closed.
 
