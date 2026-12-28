@@ -16,9 +16,21 @@
 // own: axe cannot see whether a page works by keyboard, so keyboard.spec.ts
 // walks the keyboard path.
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { ORIGIN } from "../support/env.js";
 import { AXE_PAGES, openPage } from "../support/pages.js";
+
+/** Runs axe on the page as it is now and expects no violation; a failure lists what was found. */
+async function expectNoViolations(page: Page): Promise<void> {
+  const results = await new AxeBuilder({ page }).analyze();
+  const found = results.violations.map((v) => ({
+    rule: v.id,
+    impact: v.impact,
+    help: v.help,
+    nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")),
+  }));
+  expect(found, JSON.stringify(found, null, 2)).toEqual([]);
+}
 
 for (const theme of ["dark", "light"] as const) {
   for (const target of AXE_PAGES) {
@@ -26,14 +38,7 @@ for (const theme of ["dark", "light"] as const) {
       await context.addCookies([{ name: "ph_theme", value: theme, url: ORIGIN }]);
       await openPage(page, target);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      const results = await new AxeBuilder({ page }).analyze();
-      const found = results.violations.map((v) => ({
-        rule: v.id,
-        impact: v.impact,
-        help: v.help,
-        nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")),
-      }));
-      expect(found, JSON.stringify(found, null, 2)).toEqual([]);
+      await expectNoViolations(page);
     });
   }
 }
@@ -59,14 +64,7 @@ for (const theme of ["dark", "light"] as const) {
     ).toBeVisible();
     await expect(alert).toBeFocused();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const results = await new AxeBuilder({ page }).analyze();
-    const found = results.violations.map((v) => ({
-      rule: v.id,
-      impact: v.impact,
-      help: v.help,
-      nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")),
-    }));
-    expect(found, JSON.stringify(found, null, 2)).toEqual([]);
+    await expectNoViolations(page);
   });
 }
 
@@ -79,13 +77,6 @@ for (const theme of ["dark", "light"] as const) {
     await page.locator("header").getByRole("button", { name: "Add", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "Add files" })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const results = await new AxeBuilder({ page }).analyze();
-    const found = results.violations.map((v) => ({
-      rule: v.id,
-      impact: v.impact,
-      help: v.help,
-      nodes: v.nodes.slice(0, 5).map((n) => n.target.join(" ")),
-    }));
-    expect(found, JSON.stringify(found, null, 2)).toEqual([]);
+    await expectNoViolations(page);
   });
 }
