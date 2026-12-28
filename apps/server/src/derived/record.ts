@@ -26,6 +26,16 @@ import {
 import type { PictureRecorder } from "./picture-recorder.js";
 import type { RenderRecorder } from "./render-recorder.js";
 
+/**
+ * A refused replacement's two sentences: rendered is stored when the file's
+ * current source has a render of its own, and unrendered, which the sandbox
+ * requeue looks for, when it has none.
+ */
+export interface RefusedReplacement {
+  rendered: string;
+  unrendered: string;
+}
+
 export function createRecord(
   ctx: DerivedContext,
   pictures: PictureRecorder,
@@ -348,13 +358,17 @@ export function createRecord(
    * saying so (keepingPrevious; issue #104). For a picture job it records
    * the failed attempt instead, and only when the source was the file's
    * own; the picture's status then follows from the facts (issue #389).
+   * A replacement refused because the sandbox is off gives both of its
+   * sentences, and the one stored is chosen under the row's lock:
+   * unrendered, which the sandbox requeue looks for, when the file's current
+   * source has no render of its own, else rendered (issue #516).
    */
   async function commitSlicerError(
     jobKind: DerivedKind,
     file: ModelFile,
     source: Blob,
     replacing: boolean,
-    message: string,
+    message: string | RefusedReplacement,
     reason: PreviewFailureReason,
     selfJobId?: string,
   ): Promise<void> {
@@ -376,13 +390,22 @@ export function createRecord(
       if (row === undefined) return;
       const recorder = recorderFor(jobKind);
       if (recorder.alreadyOk(row, source)) return;
+      let sentence: string;
+      if (typeof message === "string") {
+        sentence = message;
+      } else {
+        const unrendered =
+          RECORDER_OF[jobKind] === "render" &&
+          !(await renders.currentSourceRendered(trx, row, jobKind));
+        sentence = unrendered ? message.unrendered : message.rendered;
+      }
       const set = await recorder.onFinalFailure(
         trx,
         row,
         jobKind,
         source,
         replacing,
-        message,
+        sentence,
         reason,
       );
       if (set !== null) {

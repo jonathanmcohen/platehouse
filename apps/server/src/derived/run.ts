@@ -307,18 +307,21 @@ export function createRun(ctx: DerivedContext, record: DerivedRecord, backfill: 
       // The slicer's sandbox is off: recorded once with its real reason, no
       // wait and no retry. A refused first render is queued again by
       // requeueSandboxOff and the preview backfill when the slicer says the
-      // sandbox is on. A refused replacement stores a replace sentence that
-      // is deliberately not among the stored forms they look for, so it is
-      // not queued again: the previous version stays.
+      // sandbox is on. A refused replacement is dropped and never queued
+      // again. When the file's current source has a render of its own, the
+      // file keeps it and stores the replace sentence, which is no requeue
+      // form. When it has none, the file stores the sandbox sentence, so the
+      // requeue renders the current source once the sandbox is on (issue #516).
       if (error instanceof SandboxOff) {
+        const refused = sandboxMessage(SANDBOX_KIND[job.kind], error.reason);
         await commitSlicerError(
           job.kind,
           file,
           source,
           replacing,
           replacing
-            ? replaceSandboxMessage(error.reason)
-            : sandboxMessage(SANDBOX_KIND[job.kind], error.reason),
+            ? { rendered: replaceSandboxMessage(error.reason), unrendered: refused }
+            : refused,
           error.reason === "old_kernel" ? "sandbox_off_kernel" : "sandbox_off_check",
           selfJobId,
         );
