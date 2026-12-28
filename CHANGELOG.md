@@ -54,6 +54,8 @@ All notable changes to Platehouse are recorded here. The format follows
 - Empty trash's confirmation says "on every page" only when the trash has more than one page ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - In the trash, a page change that fails now puts focus on the error, and a page past the end no longer flashes "Loading the trash." ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
 - French and Spanish: the queued-estimate message reads "pour le plateau 2" and "para la placa 2" ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- A storage server that sends part of a file short, or longer than it said, now stops the MakerWorld description upgrade as an outage, to be tried again later, instead of skipping the file ([#511](https://github.com/jonathanmcohen/platehouse/issues/511)).
+- Empty trash answers that it is emptying even when the server cannot read the time right after queueing it, instead of reporting an error ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
 
 ### Security
 
