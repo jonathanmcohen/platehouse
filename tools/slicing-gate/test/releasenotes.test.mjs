@@ -129,6 +129,37 @@ test("htmlProblems: raw HTML, comments and unclosed fences are problems; code an
     ["- x\n  ~~~\n  y\n", /unclosed code fence/],
     // an unmatched backtick does not hide HTML in a later paragraph
     [`- a ${B} stray\n\n- <details>`, /raw HTML "<details"/],
+    // a code span does not cross list items
+    [`- a ${B}\n- <details> ${B}`, /raw HTML "<details"/],
+    // a fence ends with its list item
+    [`- ${F}\n  x\n- <details>\n  ${F}`, /unclosed code fence/],
+    [`- ${F}\n  x\n- <details>\n  ${F}`, /raw HTML "<details"/],
+    // an escaped backtick opens nothing
+    [`- \\${B} <details> \\${B}`, /raw HTML "<details"/],
+    // nor does a span cross a fence, a heading, a quote, a rule or an HTML block
+    [`a ${B}\n${F}\nx\n${F}\n<details> ${B}`, /raw HTML "<details"/],
+    [`a ${B}\n# <details> ${B}`, /raw HTML "<details"/],
+    [`# a ${B}\nb <details> ${B}`, /raw HTML "<details"/],
+    [`a ${B}\n> <details> ${B}`, /raw HTML "<details"/],
+    [`a ${B}\n***\nb <details> ${B}`, /raw HTML "<details"/],
+    [`- a ${B}\n  <details> ${B}`, /raw HTML "<details"/],
+    // a backtick inside an autolink opens nothing
+    [`- <https://e.invalid/${B}> <details> ${B}`, /raw HTML "<details"/],
+    // four spaces in is indented code, not a fence, and does not close one
+    [`    ${F}\n<details>\n    ${F}`, /raw HTML "<details"/],
+    [`${F}\nx\n    ${F}\n${F}\n<details>\n${F}`, /raw HTML "<details"/],
+    // a tab reaches column 4, so two spaces are outside the item
+    [`-\t${F}\n  <details>\n  ${F}`, /raw HTML "<details"/],
+    [`-\n  ${F}\n  x\n- <details>\n  ${F}`, /raw HTML "<details"/],
+    // after the item has ended, four columns in is indented code again
+    [`- a\n\nb\n\n    ${F}\n<details>\n    ${F}`, /raw HTML "<details"/],
+    [`- a\n# b\n    ${F}\n  <details>\n\n${F}`, /raw HTML "<details"/],
+    // an empty item's content is one column past its marker, a tab or not
+    [`-\t\n   ${F}\n- <details>\n   ${F}`, /raw HTML "<details"/],
+    // "- ---" is a rule, not a list item
+    [`- ---\n\t${F}\n   <details>\n\t${F}`, /raw HTML "<details"/],
+    // outside a list, "2)" cannot interrupt a paragraph, so it opens no fence
+    [`a\n2) ${F}\n   <details>\n   ${F}`, /raw HTML "<details"/],
   ];
   const allowed = [
     `- write ${B}<!-- -->${B} literally`,
@@ -138,6 +169,10 @@ test("htmlProblems: raw HTML, comments and unclosed fences are problems; code an
     "- ~~~\n  <i>x</i>\n  ~~~",
     "- see <https://example.com/a?b=1>",
     "- 1 < 2 and a<3", // a "<" before a digit or a space is text
+    `- a ${B}<b>\n  c${B} inside one item`,
+    `- ${F}\n  <b>\n\n  <i>\n  ${F}\n- next`,
+    `- an escaped \\${B} backtick`,
+    `1. a\n2. ${F}\n   <b>\n   ${F}`,
   ];
   for (const [list, pattern] of refused) {
     const problems = htmlProblems(list);
