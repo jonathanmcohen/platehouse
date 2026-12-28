@@ -1396,6 +1396,12 @@ describe("the trash", () => {
     });
     let deleted: string | undefined;
     let held: string | undefined;
+    let jobId: string | null = null;
+    const job = async () => (jobId === null ? null : boss.getJobById(QUEUE.maintenance, jobId));
+    // The job's retry count when a third of these models is first deleted.
+    // Only noted here: the purge would take a failed assertion for a model it
+    // could not purge.
+    let countAtThird: number | undefined;
     purgeStore = {
       listPrefix: (p) => env.store.listPrefix(p),
       async deleteBlobs(keys) {
@@ -1403,22 +1409,23 @@ describe("the trash", () => {
         if (id !== undefined && deleted !== undefined && id !== deleted && held === undefined) {
           held = id;
           await gate;
+        } else if (id !== undefined && held !== undefined && id !== deleted && id !== held) {
+          countAtThird ??= (await job())?.retryCount;
         }
         await env.store.deleteBlobs(keys);
         if (id !== undefined) deleted ??= id;
       },
     };
     try {
-      // After the gate opens, each attempt still has one second. An attempt
-      // that expires has purged at least one model, so six retries are enough
-      // for six models on any machine; the default of two might not be.
-      const jobId = await boss.send(
+      // After the gate opens, each attempt still has one second, so a slow
+      // machine may need several for the models left. Six retries leave more
+      // room than the default of two.
+      jobId = await boss.send(
         QUEUE.maintenance,
         { task: ON_DEMAND_TASKS.emptyTrash },
         { expireInSeconds: 1, retryLimit: 6 },
       );
       if (jobId === null) throw new Error("Empty trash job not created");
-      const job = () => boss.getJobById(QUEUE.maintenance, jobId);
 
       await until(
         () => held,
@@ -1426,7 +1433,7 @@ describe("the trash", () => {
       );
       // The job expires while its delete is held. Its worker takes no other
       // job until that delete returns, so the retry waits for the gate.
-      await until(job, (j) => j?.state === "retry");
+      const expired = await until(job, (j) => j?.state === "retry");
       expect(deleted).toBe(ids[0]);
       expect(held).toBe(ids[1]);
       expect((await rowCounts(env.db, ids[0] as string)).models).toBe(0);
@@ -1441,6 +1448,11 @@ describe("the trash", () => {
       const ended = await until(job, (j) => j?.state === "completed" || j?.state === "failed");
       expect(ended?.state).toBe("completed");
       expect(ended?.retryCount).toBeGreaterThanOrEqual(1);
+      // The expired run stopped after the held model: pg-boss raises the count
+      // when it claims the retry, and its worker claims nothing while that run
+      // goes on. Had the run gone on to a third model, the count would be the
+      // same as when the job expired.
+      expect(countAtThird).toBeGreaterThan(expired?.retryCount ?? Number.POSITIVE_INFINITY);
       for (const id of ids) {
         expect((await rowCounts(env.db, id)).models, id).toBe(0);
         expect(await env.store.listPrefix(`models/${id}/`), id).toEqual([]);
