@@ -14,7 +14,7 @@
 //   POST   /app/api/models/:id/trash                  move to the trash
 //   GET    /app/api/trash                             {models: [... purgeAt], readAt, emptying, purging}
 //   POST   /app/api/trash/:id/restore                 204 | 404 | 409 purge began
-//   POST   /app/api/trash/empty  {cutoff}             202 {queued, at}
+//   POST   /app/api/trash/empty  {cutoff}             202 {queued, at?}
 //   POST   /app/api/bulk/add-tags {ids, tags, view}   {changed, unchanged, failed, notInView, tags}
 //   POST   /app/api/bulk/remove-tag {ids, tag, view}  {changed, unchanged, failed, notInView, tag}
 //   POST   /app/api/bulk/add-to-collection {ids, collection, view}
@@ -83,13 +83,15 @@
 // millisecond in one statement (the library's requestPurge), queues an
 // empty-trash job on the maintenance queue, and answers 202 {queued, at} at
 // once: queued is the number it marked, at the database's time read after
-// the marks commit. The job purges them (the library's purgeMarked). The
-// page treats a listing as news of the job only when its readAt is at or
-// after at: a listing read before the commit can arrive after the 202, and
-// would say no job is running. A model another tab or browser trashed after
-// the page read the list is not marked, and can be restored. The body is one
-// timestamp however long the trash is. A cutoff that is not in readAt's
-// form, or is later than the database's clock, is refused with 400.
+// the marks commit. If that read fails, the marks and the job stand, so the
+// answer is still 202, without at. The job purges them (the library's
+// purgeMarked). The page treats a listing as news of the job only when its
+// readAt is at or after at: a listing read before the commit can arrive
+// after the 202, and would say no job is running. A model another tab or
+// browser trashed after the page read the list is not marked, and can be
+// restored. The body is one timestamp however long the trash is. A cutoff
+// that is not in readAt's form, or is later than the database's clock, is
+// refused with 400.
 //
 // The races, under Postgres's READ COMMITTED. A restore that holds a model's
 // row (restoreModel locks it FOR UPDATE) makes the marking statement wait;
@@ -748,7 +750,17 @@ export async function registerOrganiseApi(
         // Read after the commit, and rounded up past its millisecond (the
         // driver drops the microseconds), so a listing whose readAt is at or
         // after it was read after the marks and their job were visible.
-        const at = new Date((await databaseNow(db)).getTime() + 1).toISOString();
+        // The commit stands if this read fails, so that answers 202 without at.
+        let at: string;
+        try {
+          at = new Date((await databaseNow(db)).getTime() + 1).toISOString();
+        } catch (error) {
+          request.log.warn(
+            { err: error },
+            "trash: Empty trash is queued, but the time after its commit could not be read",
+          );
+          return reply.code(202).send({ queued });
+        }
         return reply.code(202).send({ queued, at });
       },
     );
