@@ -14,10 +14,11 @@
 // nothing is sent to the server.
 //
 // With resetKey, a later change of that key shows the children again: the
-// page boundary passes the location's key, which every navigation changes, so
-// choosing a page in the sidebar, the same one included, tries again. It
-// resets only once the fallback is on screen, so a change of key in the same
-// render that fails (a link into a page that always throws) does not loop.
+// page boundary passes the location's key, which every link followed in the
+// app changes, so choosing a page in the sidebar, the same one included,
+// tries again. It resets only once the fallback is on screen, so a change of
+// key in the same render that fails (a link into a page that always throws)
+// does not loop.
 // LoadBoundary stays separate: it never resets, and its fallback is its own.
 //
 // The fallback takes focus when it appears only if focus was lost (the

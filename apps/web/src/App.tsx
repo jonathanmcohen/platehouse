@@ -73,9 +73,10 @@ const PAGES: Readonly<Record<string, ReactNode>> = {
 };
 
 /**
- * The boundary around the routes. After a failure any navigation resets it, the
- * same page's own link included: each one has a new location key. Its own
- * component, so a navigation re-renders the boundary, not App and its dialogs.
+ * The boundary around the routes. It resets after a failure when the location's
+ * key changes, and every link followed in the app changes it, the same page's
+ * own link included. Its own component, so a navigation re-renders the
+ * boundary, not App and its dialogs.
  */
 function PageBoundary({ children }: { children: ReactNode }) {
   const { key } = useLocation();

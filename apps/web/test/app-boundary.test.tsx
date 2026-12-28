@@ -317,6 +317,7 @@ describe("the page boundary", () => {
 
     expect(pageAlert()?.textContent).toContain(FAILED);
     const renders = controls.creatorsRenders;
+    expect(renders - first).toBeGreaterThanOrEqual(1);
     expect(renders - first).toBeLessThanOrEqual(4);
     await settle();
     expect(controls.creatorsRenders).toBe(renders);

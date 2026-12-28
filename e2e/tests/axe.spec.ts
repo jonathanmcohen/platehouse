@@ -87,6 +87,11 @@ test("the page fallback: choosing Trash in the sidebar again tries the page agai
   await page.unroute(broken);
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Trash" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Trash" })).toBeVisible();
+  // The heading shows while the list still loads. The model the setup trashed
+  // shows only once the real list has rendered.
+  await expect(
+    page.getByRole("button", { name: "Restore Old bracket", exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
