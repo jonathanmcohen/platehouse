@@ -1985,6 +1985,82 @@ describe("the settings page", () => {
     expect(document.activeElement).toBe(document.querySelector("[data-sign-out-refused]"));
   });
 
+  test("a person leaving the list after Cancel passes focus to the neighbouring person's Sign out button", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    expect(document.activeElement).toBe(
+      button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere"),
+    );
+  });
+
+  test("the last person leaving the list after Cancel passes focus to the section heading", async () => {
+    state.users = [
+      {
+        subject: "subject-gone",
+        name: "Synthetic Gone",
+        sessions: 1,
+        tokens: 0,
+        you: false,
+      },
+    ];
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    expect(document.activeElement?.tagName).toBe("H2");
+    expect(document.activeElement?.textContent).toBe("Sign out everywhere");
+  });
+
+  test("a person leaving the list does not move focus that is somewhere else", async () => {
+    state.users.push({
+      subject: "subject-gone",
+      name: "Synthetic Gone",
+      sessions: 1,
+      tokens: 0,
+      you: false,
+    });
+    const gone = "Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere";
+    await show("/settings", <SettingsPage />);
+    await click(button(gone));
+    // The list read after the sign-out is held, so the row is still there.
+    const releaseList = hold("GET /app/api/users");
+    await click(button("Sign out everywhere", dialog() as HTMLElement));
+    expect(dialog()).toBeNull();
+    await click(button(gone));
+    await click(button("Cancel", dialog() as HTMLElement));
+    expect(document.activeElement).toBe(button(gone));
+    const name = labelled<HTMLInputElement>("Token name");
+    await act(async () => name.focus());
+    await releaseList();
+    expect(() => button(gone)).toThrow();
+    expect(document.activeElement).toBe(name);
+  });
+
   test("a successful sign-out puts focus on the section heading", async () => {
     state.users.push({
       subject: "subject-gone",
@@ -1994,12 +2070,20 @@ describe("the settings page", () => {
       you: false,
     });
     await show("/settings", <SettingsPage />);
-    await click(button("Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere"));
+    const open = button("Sign out \u2068Synthetic Gone\u2069 (user id subject-gone) everywhere");
+    // A browser focuses the button it presses, so the row is the last to hold focus.
+    await act(async () => open.focus());
+    await click(open);
+    const releaseList = hold("GET /app/api/users");
     await click(button("Sign out everywhere", dialog() as HTMLElement));
     expect(dialog()).toBeNull();
     const at = document.activeElement;
     expect(at?.tagName).toBe("H2");
     expect(at?.textContent).toBe("Sign out everywhere");
+    // The list read after the sign-out takes the row away, and focus stays.
+    await releaseList();
+    expect(open.isConnected).toBe(false);
+    expect(document.activeElement).toBe(at);
   });
 
   test("Sign out everywhere sends revokeUnknownTokens false when the second box is not ticked", async () => {

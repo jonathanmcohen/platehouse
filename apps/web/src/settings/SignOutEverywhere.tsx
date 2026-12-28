@@ -25,6 +25,8 @@
 // gone from the list meanwhile, a sign-out on the section heading, since the
 // row's own button may be gone, and a refusal on the refusal itself. The
 // refusal is not a live region: focus landing on it is what reads it out.
+// A row that leaves the list while it holds focus passes it to a neighbouring
+// row's Sign out button, else to the section heading (useRowFocus in ./focus).
 //
 // A person is always named with their OIDC subject beside their name, in the
 // row, the button label, the confirmation and the status line (PR #364
@@ -34,6 +36,7 @@ import { Fragment, type ReactNode, useCallback, useId, useRef, useState } from "
 import { type I18n, useI18n } from "../i18n/I18n";
 import { appApi, needsSignIn, SIGN_IN_AGAIN_URL, useAppApi } from "./api";
 import { ConfirmDialog } from "./Dialog";
+import { useRowFocus } from "./focus";
 
 /** One user as GET /app/api/users lists them. */
 export interface KnownUser {
@@ -125,6 +128,10 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
   const unknownNoteId = useId();
   const users = list.data?.users ?? [];
   const unknownTokens = list.data?.unknownTokens ?? 0;
+  const focus = useRowFocus(
+    users.map((user) => user.subject),
+    heading,
+  );
 
   function cancel() {
     // The row can leave the list while its dialog is open, taking its button.
@@ -220,12 +227,17 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
       {users.length > 0 ? (
         <ul className="studio-list">
           {users.map((user) => (
-            <li key={user.subject} className="studio-list-item">
+            <li
+              key={user.subject}
+              className="studio-list-item"
+              onFocus={focus.focusIn(user.subject)}
+            >
               <div className="studio-row">
                 <strong>
                   <UserName user={user} />
                 </strong>
                 <button
+                  ref={focus.control(user.subject)}
                   type="button"
                   className="studio-button ph-small ph-button-danger"
                   aria-label={t("signOut.buttonLabel", { name: shown(user) })}
