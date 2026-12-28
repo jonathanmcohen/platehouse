@@ -46,18 +46,23 @@
 // When the pager loads another page the list and the pager unmount, so focus
 // would fall to the page body: it goes to the status line instead, which then
 // says "Page N of M". When a page change fails, focus goes to the error,
-// because the pager link has gone. Restoring the last model of the last page
-// keeps its row until the read again answers, so the trash never shows as
-// empty for a moment. Empty trash's count is the whole trash, not the page on
-// screen, because the cutoff covers every page.
-import { useEffect, useRef, useState } from "react";
+// because the pager link has gone. When a read during the job then removes
+// that error, or removes the pager link that has focus because the trash now
+// has fewer pages, focus goes to the status line, unless it has moved
+// elsewhere. A failed load or refresh is an alert, announced once however
+// many reads in a row fail for the same reason; unless a page change failed,
+// it moves no focus. Restoring the last model of the last page keeps its row
+// until the read again answers, so the trash never shows as empty for a
+// moment. Empty trash's count is the whole trash, not the page on screen,
+// because the cutoff covers every page.
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import { ENGLISH_I18N, type I18n, useI18n } from "../i18n/I18n";
 import { Pager } from "../library/Pager";
 import { pageFrom } from "../library/paging";
 import { appApi, segment, useAppApi, useErrorText } from "../settings/api";
 import { ConfirmDialog } from "../settings/Dialog";
-import { useRowFocus } from "../settings/focus";
+import { focusLost, useRowFocus } from "../settings/focus";
 import { useWhileVisible } from "../visibility";
 
 export interface TrashedModel {
@@ -143,15 +148,29 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   /** The models whose Restore is running. */
   const [restoring, setRestoring] = useState<ReadonlySet<string>>(new Set());
   const models = trash.data?.models ?? [];
+  // Each time new data arrives (not on a render that still holds the data of
+  // the page just left).
+  const arrived = trash.data;
+  /**
+   * The pager link or load error that took focus last in this panel, dialog
+   * included; null once anything else in it does.
+   */
+  const mayLeave = useRef<HTMLElement | null>(null);
+  // New data can remove it with the focus it holds: focus then goes to the
+  // status line. Declared before useRowFocus, which would otherwise send that
+  // focus to a row the user had already left. A dialog that closes in the same
+  // render moves focus after this, so its own target wins.
+  useLayoutEffect(() => {
+    if (arrived === undefined || mayLeave.current?.isConnected !== false) return;
+    mayLeave.current = null;
+    if (focusLost()) statusLine.current?.focus();
+  }, [arrived]);
   const focus = useRowFocus(
     models.map((m) => m.id),
     statusLine,
   );
   /** Set when the pager is followed: the next page that arrives takes focus. */
   const pagerFollowed = useRef(false);
-  // Each time new data arrives (not on a render that still holds the data of
-  // the page just left).
-  const arrived = trash.data;
   /**
    * The Empty trash job this page is following: how many models were marked
    * for it (start) and, after this page's own Empty trash, the server's time
@@ -287,7 +306,14 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   }
 
   return (
-    <div className="studio-panel">
+    // biome-ignore lint/a11y/noStaticElementInteractions: the panel only notes which control in it took focus; the controls do the work.
+    <div
+      className="studio-panel"
+      onFocus={({ target }) => {
+        const leaves = target === errorLine.current || target.closest(".ph-pager") !== null;
+        mayLeave.current = leaves ? target : null;
+      }}
+    >
       <p className="studio-muted">{t("trash.intro")}</p>
       <div className="studio-actions">
         <button
@@ -323,7 +349,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
         </p>
       )}
       {trash.error === undefined ? null : (
-        <p ref={errorLine} tabIndex={-1} className="studio-alert studio-alert-alert">
+        <p ref={errorLine} role="alert" tabIndex={-1} className="studio-alert studio-alert-alert">
           {trash.error}
         </p>
       )}

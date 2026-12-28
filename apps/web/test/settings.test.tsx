@@ -2988,6 +2988,166 @@ describe("the trash", () => {
       expect(document.activeElement).toBe(restore);
       expect(text()).toContain("Could not refresh. This is the last list that loaded.");
     });
+
+    /** A page opened on n trashed models while the job deletes them all. */
+    async function showEmptying(n: number) {
+      state.trash = trashOf(n).map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+    }
+
+    /** Puts focus on el, as Tab does (click() in jsdom moves no focus). */
+    async function focusOn(el: HTMLElement) {
+      await act(async () => el.focus());
+      expect(document.activeElement).toBe(el);
+    }
+
+    const errorAlert = () => document.querySelector<HTMLElement>('.studio-panel > [role="alert"]');
+
+    test("a failed page change keeps focus on its error until the list loads, then on the status line", async () => {
+      await showEmptying(101);
+      failing.add("GET /app/api/trash");
+      await focusOn(pageLink(2));
+      await click(pageLink(2));
+      const failure = document.activeElement;
+      expect(failure?.textContent).toBe("This is unavailable right now. Try again in a moment.");
+      await pollOnce();
+      expect(document.activeElement).toBe(failure);
+      failing.delete("GET /app/api/trash");
+      await pollOnce();
+      expect(text()).toContain("Model 100");
+      expect(failure?.isConnected).toBe(false);
+      expect(document.activeElement).toBe(statusLine());
+    });
+
+    test("when a failed page change recovers, focus the user moved meanwhile stays", async () => {
+      await showEmptying(101);
+      failing.add("GET /app/api/trash");
+      await click(pageLink(2));
+      await focusOn(button("Empty trash"));
+      failing.delete("GET /app/api/trash");
+      await pollOnce();
+      expect(text()).toContain("Model 100");
+      expect(document.activeElement).toBe(button("Empty trash"));
+    });
+
+    test("when the list shrinks to one page, focus on a page link goes to the status line", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(document.querySelector("nav.ph-pager")).toBeNull();
+      expect(document.activeElement).toBe(statusLine());
+    });
+
+    test("when the focused page link goes and other pages stay, focus goes to the status line", async () => {
+      await showEmptying(301);
+      await focusOn(pageLink(4));
+      state.trash = state.trash.slice(0, 150);
+      await pollOnce();
+      expect(pageLink(2).isConnected).toBe(true);
+      expect(document.activeElement).toBe(statusLine());
+    });
+
+    test("a page link reached through the rows still gives focus to the status line", async () => {
+      await showEmptying(101);
+      await focusOn(button("Restore Model 99"));
+      await focusOn(pageLink(2));
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(document.activeElement).toBe(statusLine());
+    });
+
+    test("a row reached after the page links gives focus to the row beside it", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      await focusOn(button("Restore Model 99"));
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(document.activeElement).toBe(button("Restore Model 49"));
+    });
+
+    test("a page link followed from the keyboard ends on the page line", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      await click(pageLink(2));
+      expect(document.activeElement).toBe(statusLine());
+      expect(statusLine()?.textContent).toBe("Page 2 of 2");
+    });
+
+    test("when the pager goes while the dialog is open, focus stays in the dialog and then goes where it sends it", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      await click(button("Empty trash"));
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(document.querySelector("nav.ph-pager")).toBeNull();
+      expect(dialog()?.contains(document.activeElement)).toBe(true);
+      await press(document.activeElement as Element, "Escape");
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(button("Empty trash"));
+    });
+
+    test("when the pager goes as the dialog closes, focus goes where the dialog sends it", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      await click(button("Empty trash"));
+      parkedTrash = [];
+      state.trash = state.trash.slice(0, 50);
+      await pollOnce();
+      expect(parkedTrash).toHaveLength(1);
+      const seen: string[] = [];
+      const observer = new MutationObserver(() => {
+        const pager = document.querySelector("nav.ph-pager") !== null;
+        seen.push(`dialog ${dialog() !== null}, pager ${pager}`);
+      });
+      observer.observe(container, { childList: true, subtree: true });
+      // One act, so React renders the new list and the closed dialog together.
+      await act(async () => {
+        parkedTrash?.[0]?.();
+        for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+      });
+      await settle();
+      observer.disconnect();
+      expect(new Set(seen)).toEqual(new Set(["dialog false, pager false"]));
+      expect(document.activeElement).toBe(button("Empty trash"));
+    });
+
+    test("a failed refresh is announced once, however many polls fail, and moves no focus", async () => {
+      await showEmptying(101);
+      await focusOn(pageLink(2));
+      failing.add("GET /app/api/trash");
+      await pollOnce();
+      const alert = errorAlert();
+      expect(alert?.textContent ?? "").toContain(
+        "Could not refresh. This is the last list that loaded.",
+      );
+      expect(document.activeElement).toBe(pageLink(2));
+      const changes: MutationRecord[] = [];
+      const observer = new MutationObserver((records) => changes.push(...records));
+      observer.observe(container, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+      });
+      await pollOnce();
+      await pollOnce();
+      observer.disconnect();
+      expect(changes).toEqual([]);
+      expect(errorAlert()).toBe(alert);
+      expect(document.activeElement).toBe(pageLink(2));
+    });
+
+    test("a first load that fails is announced", async () => {
+      failing.add("GET /app/api/trash");
+      await show("/trash", <TrashPage />);
+      expect(announced()).toBe("This is unavailable right now. Try again in a moment.");
+      expect(document.activeElement).toBe(document.body);
+    });
   });
 
   test("a Restore button says why it is unavailable while its model is being deleted", async () => {
