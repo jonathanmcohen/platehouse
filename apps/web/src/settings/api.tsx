@@ -182,7 +182,9 @@ export interface Loaded<T> {
    * the read failed or the path changed; it never rejects. An answer older
    * than the one on screen is dropped (#254): two reads of one path can
    * answer out of order, such as a poll sent before a save answering after
-   * the read that follows the save.
+   * the read that follows the save. A failure sets the error only when it says
+   * something about the answer on screen: one from before any answer, or from
+   * a read older than the one shown, sets none.
    */
   reload(): Promise<boolean>;
 }
@@ -265,14 +267,16 @@ export function useAppApi<T>(path: string | null): Loaded<T> {
       setError(undefined);
       return true;
     } catch (failure) {
-      if (current.current === path) {
-        // The last good data stays on a failed refresh: blanking a list because
-        // one poll failed is worse than a list a moment old. So the words must
-        // not claim nothing loaded: with data on screen they say the refresh
-        // failed (and why); with none, the plain reason is the whole story.
-        const reason = errorText(failure, words.current);
-        setError(loaded.current ? words.current.t("api.refreshFailed", { reason }) : reason);
-      }
+      if (current.current !== path) return false;
+      // With nothing loaded, the first read decides what the page says: its
+      // answer, or its own error, which stays. A read older than the one on
+      // screen says nothing about it (#534).
+      if (!loaded.current || mine < shown.current) return false;
+      // The last good data stays on a failed refresh: blanking a list because
+      // one poll failed is worse than a list a moment old. So the words must
+      // not claim nothing loaded: they say the refresh failed, and why.
+      const reason = errorText(failure, words.current);
+      setError(words.current.t("api.refreshFailed", { reason }));
       return false;
     }
   }, [path]);

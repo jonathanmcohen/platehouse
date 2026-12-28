@@ -119,4 +119,37 @@ describe("useAppApi reload", () => {
       "Could not refresh. This is the last list that loaded. This is unavailable right now. Try again in a moment.",
     );
   });
+
+  test("an older reload that fails after a newer one is shown leaves no error", async () => {
+    let older: Promise<boolean> = Promise.resolve(true);
+    let newer: Promise<boolean> = Promise.resolve(false);
+    await act(async () => {
+      older = loaded.reload();
+      newer = loaded.reload();
+    });
+    answer(2, { n: 2 });
+    await settle();
+    answer(1, { error: "down" }, 503);
+    await settle();
+    expect(loaded.error).toBeUndefined();
+    expect(container.textContent).toBe("2");
+    expect(await older).toBe(false);
+    expect(await newer).toBe(true);
+  });
+
+  test("a reload that fails while a newer one is still in flight says the refresh failed", async () => {
+    await act(async () => {
+      void loaded.reload();
+      void loaded.reload();
+    });
+    answer(1, { error: "down" }, 503);
+    await settle();
+    expect(loaded.error).toBe(
+      "Could not refresh. This is the last list that loaded. This is unavailable right now. Try again in a moment.",
+    );
+    answer(2, { n: 2 });
+    await settle();
+    expect(loaded.error).toBeUndefined();
+    expect(container.textContent).toBe("2");
+  });
 });

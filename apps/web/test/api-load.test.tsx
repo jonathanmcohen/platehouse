@@ -118,6 +118,44 @@ describe("useAppApi", () => {
     expect(shown("error")).toBe("This is unavailable right now. Try again in a moment.");
   });
 
+  test("a reload that fails before the first answer leaves the first answer to decide", async () => {
+    await render();
+    let reloaded: Promise<boolean> | undefined;
+    await act(async () => {
+      reloaded = loaded?.reload();
+    });
+    await answer(1, json({ error: "unavailable" }, 503));
+    expect(await reloaded).toBe(false);
+    expect(shown("error")).toBe("");
+    await answer(0, json({ items: ["ok"] }));
+    expect(shown("data")).toBe("ok");
+    expect(shown("error")).toBe("");
+  });
+
+  test("a reload that fails before a first answer that also fails shows the first answer's error", async () => {
+    await render();
+    await act(async () => {
+      void loaded?.reload();
+    });
+    await answer(1, json({ error: "unavailable" }, 503));
+    await answer(0, json({ error: "unavailable" }, 503));
+    expect(shown("data")).toBe("none");
+    expect(shown("error")).toBe("This is unavailable right now. Try again in a moment.");
+  });
+
+  test("a reload that fails after the first load failed keeps the first load's error on screen", async () => {
+    await render();
+    await answer(0, json({ error: "unavailable" }, 503));
+    let reloaded: Promise<boolean> | undefined;
+    await act(async () => {
+      reloaded = loaded?.reload();
+    });
+    await answer(1, json({ error: "unavailable" }, 503));
+    expect(await reloaded).toBe(false);
+    expect(shown("data")).toBe("none");
+    expect(shown("error")).toBe("This is unavailable right now. Try again in a moment.");
+  });
+
   test("a later success clears an earlier failure's error", async () => {
     await render();
     await answer(0, json({ error: "unavailable" }, 503));

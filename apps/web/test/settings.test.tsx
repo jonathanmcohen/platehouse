@@ -2451,6 +2451,37 @@ describe("the trash", () => {
       expect(statusLine()?.textContent).toBe("");
       expect(reads()).toBe(1);
     });
+
+    test("a poll that fails while the pager's next page is loading leaves focus to that page", async () => {
+      state.trash = trashOf(101).map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      parkedTrash = [];
+      await click(pageLink(2));
+      expect(parkedTrash).toHaveLength(1);
+      // The page's own read is still on its way when a poll of it fails.
+      failing.add("GET /app/api/trash");
+      await pollOnce();
+      failing.delete("GET /app/api/trash");
+      await act(async () => parkedTrash?.[0]?.());
+      await settle();
+      parkedTrash = null;
+      expect(document.activeElement).toBe(statusLine());
+      expect(statusLine()?.textContent).toBe("Page 2 of 2");
+    });
+
+    test("a poll's failed refresh after a page change moves no focus", async () => {
+      state.trash = trashOf(101).map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      await click(pageLink(2));
+      const restore = button("Restore Model 100");
+      await act(async () => restore.focus());
+      failing.add("GET /app/api/trash");
+      await pollOnce();
+      expect(document.activeElement).toBe(restore);
+      expect(text()).toContain("Could not refresh. This is the last list that loaded.");
+    });
   });
 
   test("a Restore button says why it is unavailable while its model is being deleted", async () => {
