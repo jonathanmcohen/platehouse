@@ -2833,6 +2833,124 @@ describe("the trash", () => {
       expect(callsTo("GET", "/app/api/trash")).toHaveLength(2);
     });
 
+    /** A model trashed after the job was queued, so the job leaves it alone. */
+    function trashLater() {
+      state.trash = [
+        ...state.trash,
+        {
+          id: "m-trashed-later",
+          name: "Unseen bracket",
+          creator: null,
+          trashedAt: state.now,
+          purgeAt: "2026-12-12T12:00:00.000Z",
+          purgeStarted: false,
+        },
+      ];
+    }
+
+    /** This page's Empty trash of three models, of which the job has deleted gone. */
+    async function emptyThree(gone: number) {
+      state.trash = trashOf(3);
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      state.trash = state.trash.slice(gone);
+    }
+
+    test("a second Empty trash during the job counts what both delete", async () => {
+      await emptyThree(2);
+      trashLater();
+      await pollOnce();
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 4 models for good.");
+    });
+
+    test("a second Empty trash during the job counts what both delete, less a model that stays", async () => {
+      await emptyThree(2);
+      trashLater();
+      await pollOnce();
+      await confirmEmpty();
+      finishEmptying(1);
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe(
+        "Deleted 3 models for good. 1 model could not be deleted and stays in the trash; the next purge tries again.",
+      );
+    });
+
+    test("a second Empty trash with nothing new in the trash keeps the first one's count", async () => {
+      await emptyThree(2);
+      await pollOnce();
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
+    test("Empty trash during a job this page did not start claims no count", async () => {
+      // Three were marked; the job has already deleted one.
+      state.trash = trashOf(3)
+        .map((m) => ({ ...m, purgeStarted: true }))
+        .slice(1);
+      emptying = true;
+      trashLater();
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Empty trash has finished.");
+    });
+
+    test("a second Empty trash before the job deleted anything counts each model once", async () => {
+      await emptyThree(0);
+      trashLater();
+      await pollOnce();
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 4 models for good.");
+    });
+
+    test("when the first job ends while the second Empty trash is in flight, each says its own count", async () => {
+      await emptyThree(0);
+      trashLater();
+      await pollOnce();
+      const release = hold("POST /app/api/trash/empty");
+      await confirmEmpty();
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+      await release();
+      expect(statusLine()?.textContent).toBe(EMPTYING);
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 1 model for good.");
+    });
+
+    test("a second Empty trash that fails leaves the first one's job and count as they were", async () => {
+      await emptyThree(2);
+      trashLater();
+      await pollOnce();
+      failing.add("POST /app/api/trash/empty");
+      await confirmEmpty();
+      await click(button("Cancel", dialog() as HTMLElement));
+      expect(times(EMPTYING)).toBe(1);
+      finishEmptying();
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
+    test("a second Empty trash that marks nothing still ends with the first one's count", async () => {
+      await emptyThree(2);
+      await pollOnce();
+      await click(button("Empty trash"));
+      // The job deletes the last model while the dialog is open.
+      finishEmptying();
+      await click(button("Empty trash", dialog() as HTMLElement));
+      await pollOnce();
+      expect(statusLine()?.textContent).toBe("Deleted 3 models for good.");
+    });
+
     test("a page opened with no job running says nothing", async () => {
       await show("/trash", <TrashPage />);
       await pollOnce();

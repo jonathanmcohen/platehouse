@@ -18,7 +18,8 @@
 // Empty trash ends with how many were deleted. A page that only saw the
 // job, such as one opened while it ran, cannot know how many went before
 // it looked, so it ends with "Empty trash has finished.", and it takes no
-// focus. Either adds, when some could not be deleted, how many stay for
+// focus. A second Empty trash during the job adds the models it newly marks
+// to the first one's count; during a job the page only saw, it adds no count. Either adds, when some could not be deleted, how many stay for
 // the next purge. Only a listing read at or after the server's time in the
 // 202 can end the job: one read before it can arrive after the answer, and
 // would say no job is running. When the 202 has no usable time (the server
@@ -116,11 +117,12 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   };
   /**
    * What Empty trash asks to delete, from when the dialog opened: how many
-   * models the trash held, how many pages it spanned and the time the list was
-   * read; null when closed.
+   * models the trash held, how many of them were not marked for deletion yet,
+   * how many pages it spanned and the time the list was read; null when closed.
    */
   const [asking, setAsking] = useState<{
     count: number;
+    unmarked: number;
     pageCount: number;
     cutoff: string;
   } | null>(null);
@@ -152,11 +154,15 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   const arrived = trash.data;
   /**
    * The Empty trash job this page is following: how many models were marked
-   * when it began and, after this page's own Empty trash, the server's time
+   * for it (start) and, after this page's own Empty trash, the server's time
    * after the marks committed (since), before which a listing cannot end
    * the job; since is null when that time is not known. own is true only
    * when this page's Empty trash started the job: only then is start the
-   * whole count. Null when none is followed.
+   * whole count. An Empty trash during the job adds the models that were not
+   * marked when its dialog opened, not the answer's queued, which counts every
+   * marked model still in the trash, the first one's too. The server reads
+   * total and purging separately, so that sum can be slightly off when a model
+   * goes between the two reads: a known limit. Null when none is followed.
    */
   const [following, setFollowing] = useState<{
     start: number;
@@ -266,7 +272,15 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
       writeStatus(t("trash.nothingDeleted"));
     } else {
       // The server has marked the models and queued the job; the page follows it.
-      setFollowing({ start: answer.queued, since: usableTime(answer.at), own: true });
+      // The job followed when the dialog opened may have ended meanwhile, so
+      // this builds on what is followed now.
+      const since = usableTime(answer.at);
+      const { unmarked } = asking;
+      setFollowing((now) =>
+        now === null
+          ? { start: answer.queued, since, own: true }
+          : { start: now.start + unmarked, since, own: now.own },
+      );
       writeStatus(t("trash.emptying"), true);
     }
     trash.reload();
@@ -286,6 +300,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
             emptyReturn.current = emptyButton.current;
             setAsking({
               count: trash.data.total,
+              unmarked: Math.max(0, trash.data.total - trash.data.purging),
               pageCount: trash.data.pageCount,
               cutoff: trash.data.readAt,
             });

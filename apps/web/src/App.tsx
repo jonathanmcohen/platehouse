@@ -25,9 +25,10 @@
 // throw in the shell itself and shows its fallback in place of the whole
 // app. The page one wraps only the routes, inside the shell, so a page that
 // fails leaves the sidebar, the top bar and the upload dialogs (its siblings)
-// working. The page boundary resets on any navigation, the same page's own
-// link included (#535), and only after a failure. It is not done by a key on
-// the boundary: that would remount a working page on every navigation.
+// working. The page boundary resets after a failure when the location's key
+// changes, and every link followed in the app changes it, the same page's own
+// link included (#535). It is not done by a key on the boundary: that would
+// remount a working page on every navigation.
 import type { Messages } from "@platehouse/i18n";
 import { type ReactNode, useState } from "react";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router";
