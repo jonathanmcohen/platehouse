@@ -156,7 +156,8 @@ export function htmlProblems(list) {
       rest = rest.slice(m[0].length);
     }
     const item = rest.length < line.length;
-    if (item) column = line.length - rest.length;
+    // an empty item, a bare "-", starts its content one column further on
+    if (item) column = line.length - rest.length + (rest === "" ? 1 : 0);
     else if (!blank) column = Math.min(column, indent);
     const open = FENCE_OPEN.exec(rest);
     if (open !== null && !(open[1][0] === "`" && open[2].includes("`"))) {

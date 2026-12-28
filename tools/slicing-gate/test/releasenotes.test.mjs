@@ -140,6 +140,8 @@ test("htmlProblems: raw HTML, comments and unclosed fences are problems; code an
     [`a ${B}\n${F}\nx\n${F}\n<details> ${B}`, /raw HTML "<details"/],
     // an empty item's marker still counts
     [`-\n  ${F}\n  x\n- <details>\n  ${F}`, /raw HTML "<details"/],
+    // its content starts two columns in, so one column is outside it
+    [`-\n  ${F}\n <details>\n  ${F}`, /raw HTML "<details"/],
   ];
   const allowed = [
     `- write ${B}<!-- -->${B} literally`,
@@ -152,6 +154,8 @@ test("htmlProblems: raw HTML, comments and unclosed fences are problems; code an
     `- a ${B}<b>\n  c${B} inside one item`,
     `- ${F}\n  <b>\n\n  <i>\n  ${F}\n- next`,
     `- an escaped \\${B} backtick`,
+    // a numbered item's fence
+    `1. a\n2. ${F}\n   <b>\n   ${F}`,
     // a code span wrapped onto the item's next line
     `- run ${B}docker pull\n  <image>${B} first`,
   ];
