@@ -304,12 +304,12 @@ describe("OpenSCAD in the image", () => {
 
     const res = await post("/v1/scad/stl", "cube([1, 1, 1]);\n");
     expect(await statusOf(res)).toBe("200");
-    let left = ppidOf();
-    for (let i = 0; i < 50 && left !== ""; i++) {
+    // The kill comes before the log line, so the wait is for both.
+    const reaped = () => ppidOf() === "" && leftBehindLine(pid).test(slicer.logs());
+    for (let i = 0; i < 50 && !reaped(); i++) {
       await new Promise((r) => setTimeout(r, 100));
-      left = ppidOf();
     }
-    expect(left, `process ${pid} is still there`).toBe("");
+    expect(ppidOf(), `process ${pid} is still there`).toBe("");
     // Other orphans may go with it, such as the listener the /dev/tcp test
     // above left running through docker exec.
     expect(slicer.logs()).toMatch(leftBehindLine(pid));
@@ -338,7 +338,13 @@ describe("OpenSCAD in the image", () => {
 
     const res = await post("/v1/scad/stl", "cube([1, 1, 1]);\n");
     expect(await statusOf(res)).toBe("200");
-    for (let i = 0; i < 50 && pids.some(present); i++) {
+    // The kill comes before the log line, so the wait is for both.
+    const reaped = () => {
+      if (pids.some(present)) return false;
+      const logs = slicer.logs();
+      return pids.every((pid) => leftBehindLine(pid).test(logs));
+    };
+    for (let i = 0; i < 50 && !reaped(); i++) {
       await new Promise((r) => setTimeout(r, 100));
     }
     for (const pid of pids) expect(present(pid), `process ${pid} is still there`).toBe(false);
