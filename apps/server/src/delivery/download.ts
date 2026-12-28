@@ -315,45 +315,46 @@ export function fileRouteErrors(logMessage: string) {
   };
 }
 
+/**
+ * Reads the content, a HEAD's from head() and a GET's from open() with the
+ * request's Range (rangePicker, undefined for a HEAD or no Range), and sends
+ * it; the downloads and the slicer link (links.ts) both answer with it. The
+ * caller runs every check of its route before this, so a Range is only read
+ * for a request allowed the file. onMissing answers when the read finds
+ * nothing: a download's 404, a link's empty 403.
+ */
+export async function serveContent(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  read: {
+    head: () => Promise<FileHead | undefined>;
+    open: (pick: PickRange | undefined) => Promise<FileContent | RangeNotSatisfiable | undefined>;
+  },
+  opts: { attachment: boolean; cacheControl?: string },
+  onMissing: (reply: FastifyReply) => FastifyReply,
+): Promise<FastifyReply> {
+  let content: FileHead | FileContent | RangeNotSatisfiable | undefined;
+  try {
+    content =
+      request.method === "HEAD"
+        ? await read.head()
+        : await read.open(rangePicker(request.headers, request.method));
+    if (content !== undefined) checkObjectSize(content);
+  } catch (error) {
+    const answered = unavailable(error, request, reply);
+    if (answered !== undefined) return answered;
+    throw error;
+  }
+  if (content === undefined) return onMissing(reply);
+  return sendContent(reply, content, opts);
+}
+
 type IdParams = { Params: { id: string } };
 
 /** Registers GET /files/:id/download and GET /blobs/:id (with their HEADs). */
 export async function registerDownloads(app: FastifyInstance, deps: DeliveryDeps): Promise<void> {
   await app.register(async (scope) => {
     scope.setErrorHandler(fileRouteErrors("delivery: a download failed"));
-
-    /**
-     * Reads the content, a HEAD's from head() and a GET's from open() with
-     * the request's Range (rangePicker, undefined for a HEAD or no Range),
-     * and sends it. Every check of the route has run before this, so a
-     * Range is only read for a request allowed the file.
-     */
-    async function serve(
-      request: FastifyRequest,
-      reply: FastifyReply,
-      read: {
-        head: () => Promise<FileHead | undefined>;
-        open: (
-          pick: PickRange | undefined,
-        ) => Promise<FileContent | RangeNotSatisfiable | undefined>;
-      },
-      opts: { attachment: boolean; cacheControl: string },
-    ) {
-      let content: FileHead | FileContent | RangeNotSatisfiable | undefined;
-      try {
-        content =
-          request.method === "HEAD"
-            ? await read.head()
-            : await read.open(rangePicker(request.headers, request.method));
-        if (content !== undefined) checkObjectSize(content);
-      } catch (error) {
-        const answered = unavailable(error, request, reply);
-        if (answered !== undefined) return answered;
-        throw error;
-      }
-      if (content === undefined) return notFound(reply);
-      return sendContent(reply, content, opts);
-    }
 
     function notFound(reply: FastifyReply) {
       return reply.code(404).header("cache-control", "no-store").send({ error: "not_found" });
@@ -363,11 +364,12 @@ export async function registerDownloads(app: FastifyInstance, deps: DeliveryDeps
       const { id } = request.params;
       // The file's name, with its real extension, comes with its content
       // (linkFileName in api/v1.ts createApiLibrary).
-      return serve(
+      return serveContent(
         request,
         reply,
         { head: () => deps.files.fileHead(id), open: (pick) => deps.files.openFile(id, pick) },
-        { attachment: true, cacheControl: FILE_CACHE_CONTROL },
+        { attachment: true },
+        notFound,
       );
     });
 
@@ -391,7 +393,13 @@ export async function registerDownloads(app: FastifyInstance, deps: DeliveryDeps
       };
       const etag = blobEtag(id, kind);
       if (etag === undefined) {
-        return serve(request, reply, read, { attachment: false, cacheControl: BLOB_CACHE_CONTROL });
+        return serveContent(
+          request,
+          reply,
+          read,
+          { attachment: false, cacheControl: BLOB_CACHE_CONTROL },
+          notFound,
+        );
       }
       // If-None-Match is answered before Range, as RFC 9110 orders the
       // preconditions: a browser's own copy is still good, so no part of it
@@ -404,10 +412,13 @@ export async function registerDownloads(app: FastifyInstance, deps: DeliveryDeps
           .header("x-content-type-options", "nosniff")
           .send();
       }
-      return serve(request, reply, read, {
-        attachment: false,
-        cacheControl: REVALIDATE_CACHE_CONTROL,
-      });
+      return serveContent(
+        request,
+        reply,
+        read,
+        { attachment: false, cacheControl: REVALIDATE_CACHE_CONTROL },
+        notFound,
+      );
     });
   });
 }
