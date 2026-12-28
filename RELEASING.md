@@ -248,8 +248,9 @@ in the same file. It takes a new Node release's sha256 only from a list that pas
 changed on the server or on the way never reaches the pins.
 
 Each weekly run also compares the keyring on nodejs/release-keys `main` with the pin. When it has
-moved, the check warns in the run's log and summary and in the bot pull request; it never fails the
-run and never prints the new hash. Rotate the ring as below before Node next moves.
+moved, it warns in the run's log and summary and in the bot pull request when the run opens one. When
+it could not check, it says so in the log and summary too. It never fails the run and never prints the
+new hash. Rotate the ring as below before Node next moves.
 
 When the run fails because the list is signed by a key not in the ring, the error names the key
 the signature claims, from its issuer field: it may be a subkey, and nothing has verified it.

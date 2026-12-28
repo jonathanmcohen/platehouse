@@ -30,8 +30,9 @@
 # NODE_RELEASE_KEY_FINGERPRINTS in the script; RELEASING.md, "Node release
 # keys"). Any other list fails the run. Every run also compares that keyring on
 # the main branch of nodejs/release-keys with the pinned one: when it has
-# moved, the run warns in its log, its summary and the bot pull request, opens
-# nothing for it and goes on. The files that hold
+# moved, the run warns in its log and its summary, and in the bot pull request
+# when it opens one; when it could not check, it says so in the log and the
+# summary too. Either way it opens nothing for it and goes on. The files that hold
 # the pins move together, and nothing else is written: the three
 # Dockerfiles, the slicing gate README's pins table, and
 # the three files that name the Node release alone (.node-version, the
@@ -130,21 +131,28 @@ jobs:
 
       # Compares Node's release keyring on nodejs/release-keys main with the
       # pinned one, so a rotation is seen before Node next moves. It only
-      # warns: whatever fails here, the run goes on. The download is hashed
-      # and nothing else, and is never the keyring gpgv reads.
+      # warns: whatever fails here, the run goes on. curl's limits end a slow
+      # or oversized download; timeout-minutes and continue-on-error are the
+      # backstop, so a hang or a failure nobody foresaw cannot use up the job's
+      # time or stop the refresh. The download is hashed and removed, and is
+      # never the keyring gpgv reads.
       - name: Has Node's release keyring moved
         id: keyring
+        timeout-minutes: 3
+        continue-on-error: true
         run: |
           script=.github/scripts/base-images.mjs
           file="${RUNNER_TEMP}/pubring-main.kbx"
           drift=unknown
           if url="$(node "$script" keyring-main-url)" &&
-            curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors -o "$file" "$url" &&
-            answer="$(node "$script" keyring-drift "$file")"; then
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 --max-filesize 5M -o "$file" "$url" &&
+            [ -s "$file" ] &&
+            answer="$(node "$script" keyring-drift "$file" 2>/dev/null)"; then
             case "$answer" in
               same | changed) drift="$answer" ;;
             esac
           fi
+          rm -f "$file" || true
           echo "drift=${drift}" >>"$GITHUB_OUTPUT"
           case "$drift" in
             changed)
@@ -154,7 +162,9 @@ jobs:
               echo "note=${note}" >>"$GITHUB_OUTPUT"
               ;;
             unknown)
-              echo "::warning::could not check whether Node's release keyring on nodejs/release-keys main has moved; this run goes on"
+              unchecked="could not check whether Node's release keyring on nodejs/release-keys main has moved; this run goes on"
+              echo "::warning::${unchecked}"
+              echo "- ${unchecked}" >>"$GITHUB_STEP_SUMMARY"
               ;;
           esac
 

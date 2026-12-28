@@ -671,7 +671,11 @@ test("RELEASING.md says how the Node release keys are moved", () => {
     assert.ok(releasing.includes(line), line);
   }
   const section = releasing.slice(releasing.indexOf("## Node release keys"));
-  assert.ok(section.includes("warns in the run's log and summary and in the bot pull request"), "the weekly check for a moved keyring");
+  assert.ok(
+    section.includes("warns in the run's log and summary and in the bot pull request when the run opens one"),
+    "the weekly check for a moved keyring",
+  );
+  assert.ok(section.includes("could not check, it says so in the log and summary too"), "the weekly check that could not check");
   // The rotation steps, in this order, each on one line.
   const steps = [
     "1. Pick a commit on the `main` branch of nodejs/release-keys",
@@ -1218,9 +1222,10 @@ test("base-images resolve: a list that does not verify fails, with nothing hande
 const KEYRING_STEP = "Has Node's release keyring moved";
 const KEYRING_NOTE =
   'Node\'s active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. Before Node next moves, follow RELEASING.md, "Node release keys".';
-const keyringRun = (env = {}, script = scriptPinnedToFixture()) =>
+const keyringRun = (env = {}, script = scriptPinnedToFixture(), stubs = []) =>
   runStep("refresh", KEYRING_STEP, {
-    stubs: RESOLVE_STUBS,
+    stubs: [...RESOLVE_STUBS, ...stubs],
+    files: ["pubring-main.kbx"],
     setup: (work) => {
       writeTree(work, { ".github/scripts/base-images.mjs": script, "main-keyring": "other" });
     },
@@ -1236,7 +1241,7 @@ test("base-images keyring: the pinned keyring still on main says nothing", () =>
   assert.equal(r.summary, "");
   const calls = r.calls.trimEnd().split("\n");
   assert.equal(calls.length, 1, r.calls);
-  assert.match(calls[0], /^curl -fsSL --proto =https --proto-redir =https --retry 3 --retry-all-errors -o \S+\/pubring-main\.kbx /);
+  assert.match(calls[0], /^curl -fsSL --proto =https --proto-redir =https --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 --max-filesize 5M -o \S+\/pubring-main\.kbx /);
   assert.ok(calls[0].endsWith(" https://raw.githubusercontent.com/nodejs/release-keys/main/gpg-only-active-keys/pubring.kbx"), calls[0]);
 });
 
@@ -1251,17 +1256,40 @@ test("base-images keyring: a moved keyring warns in the log and the summary and 
 
 const couldNotCheck = (r) => {
   assert.equal(r.status, 0, r.log);
-  assert.deepEqual(warnings(r), ["::warning::could not check whether Node's release keyring on nodejs/release-keys main has moved; this run goes on"]);
+  const sentence = "could not check whether Node's release keyring on nodejs/release-keys main has moved; this run goes on";
+  assert.deepEqual(warnings(r), [`::warning::${sentence}`]);
+  assert.doesNotMatch(r.log, /::error::/, "no error annotation on a run that goes on");
   assert.deepEqual(r.outputs, { drift: "unknown" });
+  assert.equal(r.summary, `- ${sentence}\n`);
 };
 
 test("base-images keyring: a failed download warns that it could not check, and the run goes on", () => {
   couldNotCheck(keyringRun({ CURL_FAIL: "1" }));
 });
 
+test("base-images keyring: an empty download is not a moved keyring: it warns that it could not check", () => {
+  couldNotCheck(keyringRun({ MAIN_KEYRING: "/dev/null" }));
+});
+
+// rm removes the file, records what the outputs held by then, and fails.
+test("base-images keyring: the download is removed before the outputs are written, and a failed removal changes nothing", () => {
+  for (const [keyring, drift] of [
+    [FIX_KEYRING, "same"],
+    ["main-keyring", "changed"],
+  ]) {
+    const r = keyringRun({ MAIN_KEYRING: keyring, RUNNER_TEMP: "." }, scriptPinnedToFixture(), [
+      'rm() { command rm "$@"; echo "rm $* outputs=[$(cat "$GITHUB_OUTPUT")]" >>"$CALLS"; return 1; }',
+    ]);
+    assert.equal(r.status, 0, r.log);
+    assert.equal(r.outputs.drift, drift);
+    assert.equal(r.files["pubring-main.kbx"], null, "the download is gone");
+    assert.deepEqual(callLines(r, "rm "), ["rm -f ./pubring-main.kbx outputs=[]"]);
+  }
+});
+
 for (const [name, script] of [
   ["fails at once", "process.exit(3);\n"],
-  ["fails on keyring-drift", 'if (process.argv[2] !== "keyring-main-url") process.exit(3);\nconsole.log(URL_HERE);\n'],
+  ["fails on keyring-drift", 'if (process.argv[2] !== "keyring-main-url") {\n  console.error("::error::x");\n  process.exit(3);\n}\nconsole.log(URL_HERE);\n'],
   ["answers neither same nor changed", 'console.log(process.argv[2] === "keyring-main-url" ? URL_HERE : "maybe");\n'],
 ]) {
   test(`base-images keyring: a script that ${name} warns that it could not check, and the run goes on`, () => {
@@ -1273,6 +1301,8 @@ test("base-images keyring: the check holds no token, and its download and the si
   const block = jobBlock(text(), "refresh");
   const step = stepBlock(block, KEYRING_STEP);
   assert.match(step, /\n {8}id: keyring\n/);
+  assert.match(step, /\n {8}timeout-minutes: 3\n/, "a hang ends the step, not the job");
+  assert.match(step, /\n {8}continue-on-error: true\n/, "nothing in this step fails the run");
   assert.doesNotMatch(step, /\benv:|GH_TOKEN/);
   assert.doesNotMatch(stepScript(block, KEYRING_STEP), /node-sha-signed/);
   assert.doesNotMatch(stepScript(block, "Resolve the newest base images and Node"), /keyring-main-url|pubring-main/);
