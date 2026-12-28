@@ -3455,8 +3455,9 @@ test("release-notes: the draft job runs only gh, with values from env", () => {
   assert.deepEqual(stepIds(job), ["exists", "draft"]);
   const names = ["Is there a Release for the tag already", "Open the draft"];
   assert.deepEqual(jobSteps(job).map((s) => s.match(/^ {6}- name: (.+)\n/)?.[1]), names);
-  // Any other command that could run or fetch code, by name or by path, in the
-  // scripts without their comment lines.
+  // The common commands that run or fetch code, by name or by path, in the
+  // scripts without their comment lines. It does not catch every way to do so:
+  // eval, `. ./x`, perl and ruby pass.
   const banned = /(?<![\w.-])(?:node|npm|npx|docker|git|curl|wget|bash|sh|python3?)(?![\w./:=-])/;
   for (const name of names) assert.doesNotMatch(stepScript(job, name).replace(/^\s*#.*$/gm, ""), banned, name);
   const [exists, open] = names.map((name) => stepBlock(job, name));
@@ -4113,6 +4114,21 @@ test("RELEASING.md describes the draft Release", () => {
   ].map((part) => readme.indexOf(part));
   assert.ok(at[0] >= 0 && at[0] < at[1] && at[1] < at[2], at.join(" "));
   assert.match(readme, /^ *latest="\$\(set -o pipefail; gh api .*latest vX\.Y\.Z\)" &&$/m);
+  // The draft written by hand is opened by the draft job's own command.
+  const byHand =
+    'gh release create vX.Y.Z --repo jonathanmcohen/platehouse --draft --verify-tag --title "Platehouse X.Y.Z" --notes-file <file>';
+  const own = stepScript(jobBlock(notesText(), "draft"), "Open the draft").match(/^\s*(gh release create .*)$/m)?.[1];
+  assert.equal(
+    own
+      ?.replace('"$TAG"', "vX.Y.Z")
+      .replace('"$REPO"', "jonathanmcohen/platehouse")
+      .replace("${VERSION}", "X.Y.Z")
+      .replace('"$notes"', "<file>"),
+    byHand,
+  );
+  const cutting = readme.slice(readme.indexOf("## Cutting a release"), readme.indexOf("## The release gate"));
+  const order = ["\n3. ", ".github/release-notes-template.md", `\n   ${byHand}\n`, "\n4. "].map((part) => cutting.indexOf(part));
+  assert.ok(order[0] >= 0 && order.every((i, n) => n === 0 || i > order[n - 1]), order.join(" "));
 });
 
 // The publish block, pasted into bash or zsh as the maintainer would, with the

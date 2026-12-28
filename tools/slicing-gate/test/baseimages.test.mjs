@@ -676,13 +676,19 @@ test("RELEASING.md says how the Node release keys are moved", () => {
     "the weekly check for a moved keyring",
   );
   assert.ok(section.includes("could not check, it says so in the log and summary too"), "the weekly check that could not check");
+  assert.ok(
+    section.includes("A key may have been removed because it was compromised, so do not merge a pull request that moves Node"),
+    "what a moved keyring can mean",
+  );
   // The rotation steps, in this order, each on one line.
   const steps = [
     "1. Pick a commit on the `main` branch of nodejs/release-keys",
     "2. Check that the commit is on `main`: `gh api repos/nodejs/release-keys/compare/<sha>...main --jq .status` must print `ahead` or `identical`",
     "3. Download the ring from that commit and list its fingerprints",
     "4. Check each fingerprint against the Release keys list in the nodejs/node README",
-    "5. In one reviewed pull request, change `NODE_RELEASE_KEYS_COMMIT`, `NODE_RELEASE_KEYRING_SHA256` and `NODE_RELEASE_KEY_FINGERPRINTS` together",
+    "5. For each key that left the ring, find out why in nodejs/release-keys (its commit or pull request) before going on",
+    "retired as compromised, say so in the pull request, and never move the pin back",
+    "6. In one reviewed pull request, change `NODE_RELEASE_KEYS_COMMIT`, `NODE_RELEASE_KEYRING_SHA256` and `NODE_RELEASE_KEY_FINGERPRINTS` together",
   ];
   let at = -1;
   for (const step of steps) {
@@ -1221,7 +1227,7 @@ test("base-images resolve: a list that does not verify fails, with nothing hande
 // "other", a keyring that is not the pinned one.
 const KEYRING_STEP = "Has Node's release keyring moved";
 const KEYRING_NOTE =
-  'Node\'s active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. Before Node next moves, follow RELEASING.md, "Node release keys".';
+  'Node\'s active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated: follow RELEASING.md, "Node release keys".';
 const keyringRun = (env = {}, script = scriptPinnedToFixture(), stubs = []) =>
   runStep("refresh", KEYRING_STEP, {
     stubs: [...RESOLVE_STUBS, ...stubs],

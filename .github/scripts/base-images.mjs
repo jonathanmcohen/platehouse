@@ -84,6 +84,8 @@ export const NODE_RELEASE_KEYRING_SHA256 =
 export const NODE_KEYRING_URL = `https://raw.githubusercontent.com/nodejs/release-keys/${NODE_RELEASE_KEYS_COMMIT}/gpg-only-active-keys/pubring.kbx`;
 // The same keyring as nodejs/release-keys has it now. It is only compared with
 // the pin, so the weekly run can say the pin is behind; gpgv never reads it.
+// A key may have been removed because it was compromised, so a pull request
+// that moves Node must not be merged until the pin has moved.
 export const NODE_KEYRING_MAIN_URL =
   "https://raw.githubusercontent.com/nodejs/release-keys/main/gpg-only-active-keys/pubring.kbx";
 // The primary key fingerprints in that keyring, each one checked against the

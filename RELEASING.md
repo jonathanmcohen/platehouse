@@ -25,6 +25,18 @@ are in `.github/workflows/`.
    out, release-notes opens a draft Release, "Platehouse X.Y.Z", with the images, their digests and
    the changelog links filled in. If no draft appears, run release-notes by hand from main with the
    tag (Actions, release-notes, Run workflow).
+
+   If that run fails again, or refuses the Before you upgrade list, write the draft by hand once
+   both images are out. Copy `.github/release-notes-template.md` to a file outside the repository
+   and fill in every `{{...}}`: the list from `CHANGELOG.md` at the tag with no raw HTML, the
+   digests from `docker buildx imagetools inspect <image>:X.Y.Z`, and a `<!-- TODO -->` comment for
+   each `{{todo}}`, which step 5 replaces. Check that the tag has no Release yet, drafts included,
+   then open the draft and go on to step 4:
+
+   ```sh
+   gh release create vX.Y.Z --repo jonathanmcohen/platehouse --draft --verify-tag --title "Platehouse X.Y.Z" --notes-file <file>
+   ```
+
 4. Publish any security advisories the release fixes, with `X.Y.Z` as the patched version, once
    both images are out.
 5. Open the draft. Write Summary, What's new and Known issues, check Before you upgrade, fill in
@@ -250,7 +262,8 @@ changed on the server or on the way never reaches the pins.
 Each weekly run also compares the keyring on nodejs/release-keys `main` with the pin. When it has
 moved, it warns in the run's log and summary and in the bot pull request when the run opens one. When
 it could not check, it says so in the log and summary too. It never fails the run and never prints the
-new hash. Rotate the ring as below before Node next moves.
+new hash.
+A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated as below.
 
 When the run fails because the list is signed by a key not in the ring, the error names the key
 the signature claims, from its issuer field: it may be a subkey, and nothing has verified it.
@@ -276,5 +289,8 @@ in this order:
 4. Check each fingerprint against the Release keys list in the nodejs/node README
    ([nodejs/node](https://github.com/nodejs/node#release-keys)), a separate source from
    nodejs/release-keys. Stop if any fingerprint is not there.
-5. In one reviewed pull request, change `NODE_RELEASE_KEYS_COMMIT`, `NODE_RELEASE_KEYRING_SHA256` and `NODE_RELEASE_KEY_FINGERPRINTS` together:
+5. For each key that left the ring, find out why in nodejs/release-keys (its commit or pull request) before going on.
+   Those are the fingerprints in `NODE_RELEASE_KEY_FINGERPRINTS` that step 3 did not list. If one was
+   retired as compromised, say so in the pull request, and never move the pin back.
+6. In one reviewed pull request, change `NODE_RELEASE_KEYS_COMMIT`, `NODE_RELEASE_KEYRING_SHA256` and `NODE_RELEASE_KEY_FINGERPRINTS` together:
    the commit, the sha256 that `shasum` printed and the fingerprints that `gpg` listed.
