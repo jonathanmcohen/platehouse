@@ -28,7 +28,10 @@
 # found exactly one good signature by a key in a pinned fingerprint list
 # (NODE_RELEASE_KEYS_COMMIT, NODE_RELEASE_KEYRING_SHA256 and
 # NODE_RELEASE_KEY_FINGERPRINTS in the script; RELEASING.md, "Node release
-# keys"). Any other list fails the run. The files that hold
+# keys"). Any other list fails the run. Every run also compares that keyring on
+# the main branch of nodejs/release-keys with the pinned one: when it has
+# moved, the run warns in its log, its summary and the bot pull request, opens
+# nothing for it and goes on. The files that hold
 # the pins move together, and nothing else is written: the three
 # Dockerfiles, the slicing gate README's pins table, and
 # the three files that name the Node release alone (.node-version, the
@@ -124,6 +127,36 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+
+      # Compares Node's release keyring on nodejs/release-keys main with the
+      # pinned one, so a rotation is seen before Node next moves. It only
+      # warns: whatever fails here, the run goes on. The download is hashed
+      # and nothing else, and is never the keyring gpgv reads.
+      - name: Has Node's release keyring moved
+        id: keyring
+        run: |
+          script=.github/scripts/base-images.mjs
+          file="${RUNNER_TEMP}/pubring-main.kbx"
+          drift=unknown
+          if url="$(node "$script" keyring-main-url)" &&
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-all-errors -o "$file" "$url" &&
+            answer="$(node "$script" keyring-drift "$file")"; then
+            case "$answer" in
+              same | changed) drift="$answer" ;;
+            esac
+          fi
+          echo "drift=${drift}" >>"$GITHUB_OUTPUT"
+          case "$drift" in
+            changed)
+              note="Node's active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. Before Node next moves, follow RELEASING.md, \"Node release keys\"."
+              echo "::warning::${note}"
+              echo "- ${note}" >>"$GITHUB_STEP_SUMMARY"
+              echo "note=${note}" >>"$GITHUB_OUTPUT"
+              ;;
+            unknown)
+              echo "::warning::could not check whether Node's release keyring on nodejs/release-keys main has moved; this run goes on"
+              ;;
+          esac
 
       # Reads the current pins, then asks nodejs.org and Docker Hub for the
       # new ones. Nothing is written to the repository, and nothing is handed
@@ -243,6 +276,7 @@ jobs:
           NEXT_UBUNTU_BASE: ${{ steps.resolve.outputs.next_ubuntu_base }}
           NEXT_NODE_VERSION: ${{ steps.resolve.outputs.next_node_version }}
           NEXT_NODE_SHA: ${{ steps.resolve.outputs.next_node_sha }}
+          KEYRING_NOTE: ${{ steps.keyring.outputs.note }}
           SERVER_URL: ${{ github.server_url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -358,6 +392,10 @@ jobs:
             if [ -n "$replaced" ]; then
               echo ""
               echo "This replaces #${replaced}, which ${was} and was not merged."
+            fi
+            if [ -n "$KEYRING_NOTE" ]; then
+              echo ""
+              echo "**Node release keys:** ${KEYRING_NOTE}"
             fi
             echo ""
             echo "Opened by the base-images workflow: ${RUN_URL}"

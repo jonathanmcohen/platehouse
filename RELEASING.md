@@ -247,6 +247,10 @@ carry exactly one good signature, by a key whose fingerprint is in `NODE_RELEASE
 in the same file. It takes a new Node release's sha256 only from a list that passes, so a list
 changed on the server or on the way never reaches the pins.
 
+Each weekly run also compares the keyring on nodejs/release-keys `main` with the pin. When it has
+moved, the check warns in the run's log and summary and in the bot pull request; it never fails the
+run and never prints the new hash. Rotate the ring as below before Node next moves.
+
 When the run fails because the list is signed by a key not in the ring, the error names the key
 the signature claims, from its issuer field: it may be a subkey, and nothing has verified it.
 A good signature from an expired or revoked key is refused too, by gpgv's status lines.

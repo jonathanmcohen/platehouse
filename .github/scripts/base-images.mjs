@@ -30,6 +30,12 @@
 //                                       <current> when that is newer
 //   node base-images.mjs keyring-url    prints NODE_KEYRING_URL, the Node
 //                                       release keyring at the pinned commit
+//   node base-images.mjs keyring-main-url
+//                                       prints NODE_KEYRING_MAIN_URL, the same
+//                                       keyring on the main branch
+//   node base-images.mjs keyring-drift <file>
+//                                       prints same when <file> has the pinned
+//                                       keyring's sha256, changed when not
 //   node base-images.mjs node-sha-signed <SHASUMS256.txt.asc> <keyring> <file>
 //                                       checks the signed list with gpgv
 //                                       against the keyring (which must have
@@ -76,6 +82,10 @@ export const NODE_RELEASE_KEYS_COMMIT = "481637f813e912c4aa3622d7964ab426c97b8e8
 export const NODE_RELEASE_KEYRING_SHA256 =
   "140f2ad5260fd62773b6243ce8e1d3009645d558f121b8262c55e383dc285932";
 export const NODE_KEYRING_URL = `https://raw.githubusercontent.com/nodejs/release-keys/${NODE_RELEASE_KEYS_COMMIT}/gpg-only-active-keys/pubring.kbx`;
+// The same keyring as nodejs/release-keys has it now. It is only compared with
+// the pin, so the weekly run can say the pin is behind; gpgv never reads it.
+export const NODE_KEYRING_MAIN_URL =
+  "https://raw.githubusercontent.com/nodejs/release-keys/main/gpg-only-active-keys/pubring.kbx";
 // The primary key fingerprints in that keyring, each one checked against the
 // Release keys list of the nodejs/node README. A list is accepted only with
 // exactly one good signature by one of these, and a key change shows in the
@@ -466,6 +476,11 @@ export function verifySignedShasums({
   }
 }
 
+// Whether these keyring bytes are no longer the pinned keyring.
+export function keyringMoved(bytes, pinned = NODE_RELEASE_KEYRING_SHA256) {
+  return createHash("sha256").update(bytes).digest("hex") !== pinned;
+}
+
 // The git grep that lists the tracked files naming one of the digests, other
 // than the four pinned files and CHANGELOG.md (whose history may name old pins).
 export function grepArgs(hexes) {
@@ -495,7 +510,7 @@ export function leftovers(root, hexes) {
 
 const usage = () => {
   process.stderr.write(
-    "usage: node base-images.mjs read | latest-node <major> <index.json> [<current>] | keyring-url | node-sha-signed <SHASUMS256.txt.asc> <keyring> <file> | rewrite | leftovers <sha256>...\n",
+    "usage: node base-images.mjs read | latest-node <major> <index.json> [<current>] | keyring-url | keyring-main-url | keyring-drift <file> | node-sha-signed <SHASUMS256.txt.asc> <keyring> <file> | rewrite | leftovers <sha256>...\n",
   );
   process.exit(2);
 };
@@ -534,6 +549,16 @@ function main([cmd, ...args]) {
     case "keyring-url": {
       if (args.length > 0) usage();
       process.stdout.write(`${NODE_KEYRING_URL}\n`);
+      return;
+    }
+    case "keyring-main-url": {
+      if (args.length > 0) usage();
+      process.stdout.write(`${NODE_KEYRING_MAIN_URL}\n`);
+      return;
+    }
+    case "keyring-drift": {
+      if (args.length !== 1) usage();
+      process.stdout.write(keyringMoved(readFileSync(args[0])) ? "changed\n" : "same\n");
       return;
     }
     case "node-sha-signed": {

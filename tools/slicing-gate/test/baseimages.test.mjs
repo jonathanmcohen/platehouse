@@ -19,6 +19,7 @@ import {
   FILES,
   GATE_DOCKERFILE,
   GATE_README,
+  NODE_KEYRING_MAIN_URL,
   NODE_KEYRING_URL,
   NODE_RELEASE_KEY_FINGERPRINTS,
   NODE_RELEASE_KEYRING_SHA256,
@@ -27,6 +28,7 @@ import {
   ROOT_README,
   SLICER_DOCKERFILE,
   grepArgs,
+  keyringMoved,
   latestNode,
   leftovers,
   nodeSha,
@@ -656,12 +658,20 @@ test("the Node release keyring is pinned to a commit of nodejs/release-keys, a s
   assert.match(readFileSync(SCRIPT, "utf8"), FINGERPRINTS_LINE, "one array literal the tests can find");
 });
 
+test("keyringMoved: whether a keyring's sha256 is no longer the pinned one", () => {
+  assert.equal(keyringMoved(readFileSync(FIX_KEYRING), FIX_SHA), false);
+  assert.equal(keyringMoved(Buffer.from("other"), FIX_SHA), true);
+  assert.equal(keyringMoved(Buffer.from("x")), true, "the default pin is Node's keyring");
+  assert.equal(NODE_KEYRING_MAIN_URL, "https://raw.githubusercontent.com/nodejs/release-keys/main/gpg-only-active-keys/pubring.kbx");
+});
+
 test("RELEASING.md says how the Node release keys are moved", () => {
   const releasing = readFileSync(join(ROOT, "RELEASING.md"), "utf8");
   for (const line of ["## Node release keys", "NODE_RELEASE_KEYS_COMMIT", "NODE_RELEASE_KEYRING_SHA256", "NODE_RELEASE_KEY_FINGERPRINTS"]) {
     assert.ok(releasing.includes(line), line);
   }
   const section = releasing.slice(releasing.indexOf("## Node release keys"));
+  assert.ok(section.includes("warns in the run's log and summary and in the bot pull request"), "the weekly check for a moved keyring");
   // The rotation steps, in this order, each on one line.
   const steps = [
     "1. Pick a commit on the `main` branch of nodejs/release-keys",
@@ -795,6 +805,35 @@ test("cli keyring-url: prints the pinned keyring URL; node-sha is gone", () =>
     assert.equal(cli(dir, ["keyring-url"]).stdout, `${NODE_KEYRING_URL}\n`);
     writeFileSync(join(dir, "SHASUMS256.txt"), SHASUMS);
     assert.equal(cli(dir, ["node-sha", "SHASUMS256.txt", "node-v26.13.1-linux-x64.tar.xz"]).status, 2, "an unsigned list has no command");
+  }));
+
+test("cli keyring-main-url: prints the keyring URL on nodejs/release-keys main", () =>
+  inScratch((dir) => {
+    const r = cli(dir, ["keyring-main-url"]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, `${NODE_KEYRING_MAIN_URL}\n`);
+    assert.equal(cli(dir, ["keyring-main-url", "extra"]).status, 2);
+  }));
+
+test("cli keyring-drift: prints same or changed, and nothing for a file it cannot read", () =>
+  inScratch((dir) => {
+    const script = join(realpathSync(dir), "base-images.mjs");
+    writeFileSync(script, scriptPinnedToFixture());
+    const run = (...args) =>
+      spawnSync(process.execPath, [script, "keyring-drift", ...args], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH } });
+    const same = run(FIX_KEYRING);
+    assert.equal(same.status, 0, same.stderr);
+    assert.equal(same.stdout, "same\n");
+    writeFileSync(join(dir, "other.kbx"), "other");
+    const changed = run("other.kbx");
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.equal(changed.stdout, "changed\n");
+    const missing = run("missing.kbx");
+    assert.equal(missing.status, 1);
+    assert.equal(missing.stdout, "");
+    assert.match(missing.stderr, /^::error::[^\n]*\n$/);
+    assert.equal(run().status, 2);
+    assert.equal(run("other.kbx", "extra").status, 2);
   }));
 
 test("cli rewrite: writes the changed files from the NEXT_ environment, and refuses without it", () =>
@@ -1034,6 +1073,7 @@ test("base-images: the main-only check runs first and refuses any other ref", ()
     "Run only from main",
     "Check out",
     "Set up Node",
+    "Has Node's release keyring moved",
     "Resolve the newest base images and Node",
     "Rewrite the pins",
     "Push the branch and open the pull request",
@@ -1048,8 +1088,9 @@ test("base-images: the main-only check runs first and refuses any other ref", ()
 
 // The resolve step with the real script and stand-ins for the network: curl
 // writes the file named by -o, from INDEX_JSON, or a copy of the file ASC
-// (the signed list) or KEYRING (the release keyring); a plain SHASUMS256.txt
-// gets SHASUMS, an unsigned list with another sha for 26.2.0 that must never
+// (the signed list), KEYRING (the release keyring) or MAIN_KEYRING (the one on
+// nodejs/release-keys main), and fails when CURL_FAIL is set; a plain
+// SHASUMS256.txt gets SHASUMS, an unsigned list with another sha for 26.2.0 that must never
 // be used. docker prints the digest of the image it is asked about, or fails
 // for one named in MISSING. The script is a copy pinned to the fixture
 // keyring, as the real one is pinned to Node's.
@@ -1057,9 +1098,11 @@ const RESOLVE_STUBS = [
   "curl() {",
   '  echo "curl $*" >>"$CALLS"',
   '  out=""; prev=""; for a in "$@"; do if [ "$prev" = -o ]; then out="$a"; fi; prev="$a"; done',
+  '  if [ -n "$CURL_FAIL" ]; then return 22; fi',
   '  case "$*" in',
   '    *index.json*) printf "%s" "$INDEX_JSON" >"$out" ;;',
   '    *SHASUMS256.txt.asc*) cp "$ASC" "$out" ;;',
+  '    */nodejs/release-keys/main/*) cp "$MAIN_KEYRING" "$out" ;;',
   '    *pubring.kbx*) cp "$KEYRING" "$out" ;;',
   '    *SHASUMS256.txt*) printf "%s" "$SHASUMS" >"$out" ;;',
   "    *) return 22 ;;",
@@ -1082,11 +1125,13 @@ const resolveRun = (env = {}) =>
       writeTree(work, fakeTexts());
       mkdirSync(join(work, ".github", "scripts"), { recursive: true });
       writeFileSync(join(work, ".github", "scripts", "base-images.mjs"), scriptPinnedToFixture());
+      writeFileSync(join(work, "main-keyring"), "other");
     },
     env: {
       INDEX_JSON: JSON.stringify([{ version: "v26.2.0" }, { version: "v26.1.0" }, { version: "v27.0.0" }]),
       ASC: fixture("SHASUMS256.txt.asc"),
       KEYRING: FIX_KEYRING,
+      MAIN_KEYRING: "main-keyring",
       SHASUMS: `${hex("9")}  node-v26.2.0-linux-x64.tar.xz\n${hex("4")}  node-v26.1.0-linux-x64.tar.xz\n`,
       UBUNTU_DIGEST: hex("2"),
       NODE_DIGEST: hex("1"),
@@ -1119,6 +1164,7 @@ test("base-images resolve: finds the newest Node of the same major, its sha from
     r.calls,
   );
   assert.doesNotMatch(r.calls, /SHASUMS256\.txt(?!\.asc)/, "the unsigned list is never downloaded");
+  assert.doesNotMatch(r.calls, /release-keys\/main\//, "only the pinned keyring is downloaded");
 });
 
 test("base-images resolve: a Node on nodejs.org but not yet on Docker Hub keeps the current Node, with a notice", () => {
@@ -1164,6 +1210,76 @@ test("base-images resolve: a list that does not verify fails, with nothing hande
   assert.notEqual(unsigned.status, 0, unsigned.log);
   assert.match(unsigned.log, /::error::SHASUMS256\.txt\.asc does not verify/);
   assert.deepEqual(unsigned.outputs, {});
+});
+
+// The keyring check, with the same curl stand-in and the script pinned to the
+// fixture keyring, or another script in its place. The file main-keyring holds
+// "other", a keyring that is not the pinned one.
+const KEYRING_STEP = "Has Node's release keyring moved";
+const KEYRING_NOTE =
+  'Node\'s active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. Before Node next moves, follow RELEASING.md, "Node release keys".';
+const keyringRun = (env = {}, script = scriptPinnedToFixture()) =>
+  runStep("refresh", KEYRING_STEP, {
+    stubs: RESOLVE_STUBS,
+    setup: (work) => {
+      writeTree(work, { ".github/scripts/base-images.mjs": script, "main-keyring": "other" });
+    },
+    env: { MAIN_KEYRING: FIX_KEYRING, CURL_FAIL: "", ...env },
+  });
+const warnings = (r) => r.log.split("\n").filter((l) => l.includes("::warning::"));
+
+test("base-images keyring: the pinned keyring still on main says nothing", () => {
+  const r = keyringRun();
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(warnings(r), []);
+  assert.deepEqual(r.outputs, { drift: "same" });
+  assert.equal(r.summary, "");
+  const calls = r.calls.trimEnd().split("\n");
+  assert.equal(calls.length, 1, r.calls);
+  assert.match(calls[0], /^curl -fsSL --proto =https --proto-redir =https --retry 3 --retry-all-errors -o \S+\/pubring-main\.kbx /);
+  assert.ok(calls[0].endsWith(" https://raw.githubusercontent.com/nodejs/release-keys/main/gpg-only-active-keys/pubring.kbx"), calls[0]);
+});
+
+test("base-images keyring: a moved keyring warns in the log and the summary and hands the note on, with no hash", () => {
+  const r = keyringRun({ MAIN_KEYRING: "main-keyring" });
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(warnings(r), [`::warning::${KEYRING_NOTE}`]);
+  assert.deepEqual(r.outputs, { drift: "changed", note: KEYRING_NOTE });
+  assert.equal(r.summary, `- ${KEYRING_NOTE}\n`);
+  for (const shown of [r.log, r.summary, r.outputs.note]) assert.doesNotMatch(shown, /[0-9a-f]{40}/, "no hash or commit");
+});
+
+const couldNotCheck = (r) => {
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(warnings(r), ["::warning::could not check whether Node's release keyring on nodejs/release-keys main has moved; this run goes on"]);
+  assert.deepEqual(r.outputs, { drift: "unknown" });
+};
+
+test("base-images keyring: a failed download warns that it could not check, and the run goes on", () => {
+  couldNotCheck(keyringRun({ CURL_FAIL: "1" }));
+});
+
+for (const [name, script] of [
+  ["fails at once", "process.exit(3);\n"],
+  ["fails on keyring-drift", 'if (process.argv[2] !== "keyring-main-url") process.exit(3);\nconsole.log(URL_HERE);\n'],
+  ["answers neither same nor changed", 'console.log(process.argv[2] === "keyring-main-url" ? URL_HERE : "maybe");\n'],
+]) {
+  test(`base-images keyring: a script that ${name} warns that it could not check, and the run goes on`, () => {
+    couldNotCheck(keyringRun({}, script.replace("URL_HERE", () => JSON.stringify(NODE_KEYRING_MAIN_URL))));
+  });
+}
+
+test("base-images keyring: the check holds no token, and its download and the signature check never meet", () => {
+  const block = jobBlock(text(), "refresh");
+  const step = stepBlock(block, KEYRING_STEP);
+  assert.match(step, /\n {8}id: keyring\n/);
+  assert.doesNotMatch(step, /\benv:|GH_TOKEN/);
+  assert.doesNotMatch(stepScript(block, KEYRING_STEP), /node-sha-signed/);
+  assert.doesNotMatch(stepScript(block, "Resolve the newest base images and Node"), /keyring-main-url|pubring-main/);
+  assert.ok(
+    stepBlock(block, "Push the branch and open the pull request").includes("\n          KEYRING_NOTE: ${{ steps.keyring.outputs.note }}\n"),
+    "the pull request step is handed the note",
+  );
 });
 
 test("base-images rewrite: changes the files and reports changed=true, or changed=false when nothing moves", () => {
@@ -1249,6 +1365,7 @@ const prRun = (env = {}) =>
       CREATE_ERROR: "",
       FETCHED_PINS: "",
       HEAD_PINS: "ARG BASE=new",
+      KEYRING_NOTE: "",
       ...env,
     },
   });
@@ -1287,6 +1404,14 @@ test("base-images pr: the body says what moved and why, and where the checks are
   assert.match(body, /fix it on another branch, because the next run replaces this one/);
   assert.doesNotMatch(body, /This replaces #/);
   assert.match(body, /Opened by the base-images workflow: https:\/\/github\.com\/o\/r\/actions\/runs\/99/);
+  assert.doesNotMatch(body, /[^\x00-\x7F]/);
+  assert.doesNotMatch(body.replace(/`[^`\n]*`/g, ""), /<\/?[A-Za-z][^<>]*>/, "no bare tag-like text");
+  assert.doesNotMatch(body, /Node release keys/, "no keyring note unless it moved");
+});
+
+test("base-images pr: the body carries the note when Node's release keyring has moved", () => {
+  const body = prRun({ KEYRING_NOTE }).files["posted.md"];
+  assert.ok(body.includes(`\n\n**Node release keys:** ${KEYRING_NOTE}\n\nOpened by the base-images workflow: `), body);
   assert.doesNotMatch(body, /[^\x00-\x7F]/);
   assert.doesNotMatch(body.replace(/`[^`\n]*`/g, ""), /<\/?[A-Za-z][^<>]*>/, "no bare tag-like text");
 });
