@@ -91,20 +91,24 @@ export async function startBlackHole(): Promise<{ endpoint: string; close(): Pro
   };
 }
 
-// Answers every GET with a 200 for an object of `total` bytes, sends the first
-// `sent` of them, and then either drops the connection ("reset") or sends
-// nothing more ("stall"): a store that goes away while a body is being read.
+// Answers every GET with a body of `total` bytes (a 200, or the status and
+// headers given), sends the first `sent` of them, and then either drops the
+// connection ("reset") or sends nothing more ("stall"): a store that goes away
+// while a body is being read.
 export async function startCutOffS3(opts: {
   total: number;
   sent: number;
   after: "reset" | "stall";
+  status?: number;
+  headers?: Record<string, string>;
 }): Promise<{ endpoint: string; close(): Promise<void> }> {
   const server = createServer((req, res) => {
     req.resume();
     req.on("end", () => {
-      res.writeHead(200, {
+      res.writeHead(opts.status ?? 200, {
         "content-type": "application/octet-stream",
         "content-length": String(opts.total),
+        ...opts.headers,
       });
       res.write(Buffer.alloc(opts.sent, 0x61), () => {
         if (opts.after === "reset") res.socket?.destroy();
