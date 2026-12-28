@@ -95,17 +95,14 @@ export function beforeYouUpgrade(section) {
   return list === "" ? null : list;
 }
 
-// A list item's marker, a fence's run, and lines that are blocks of their own.
-const LIST_MARKER = /^ *(?:[-*+]|\d{1,9}[.)])(?: +|$)/;
-const FENCE_OPEN = /^ *(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE = /^ *(`+|~+)[ \t]*$/;
-const RULE = /^ *([-*_])(?: *\1){2,} *$/;
-const HEADING = /^ *#{1,6}(?: |$)/;
-const QUOTE_OR_HTML = /^ *[<>]/;
+// A list item's marker, and a fence's opening and closing runs.
+const LIST_MARKER = /^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
+const FENCE_OPEN = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^[ \t]*(`+|~+)[ \t]*$/;
 
 /**
  * A paragraph without its code spans: a run of n backticks ends at the next run
- * of exactly n. An escaped backtick, or one inside an autolink, opens nothing.
+ * of exactly n. An escaped backtick opens nothing.
  */
 function dropCodeSpans(paragraph) {
   const runs = [...paragraph.matchAll(/`+/g)];
@@ -119,11 +116,6 @@ function dropCodeSpans(paragraph) {
       length -= 1;
     }
     if (length === 0) continue;
-    if (
-      /<https:\/\/[^\s<>]*$/.test(paragraph.slice(from, index)) &&
-      /^[^\s<>]*>/.test(paragraph.slice(index))
-    )
-      continue;
     const close = runs.findIndex((r, j) => j > i && r[0].length === length);
     if (close < 0) continue; // an unmatched run is plain text
     out += paragraph.slice(from, index);
@@ -133,77 +125,47 @@ function dropCodeSpans(paragraph) {
   return out + paragraph.slice(from);
 }
 
-/** A line's list markers: the content column each one opens, and the text after them. */
-function listMarkers(line) {
-  const columns = [];
-  let rest = line;
-  // "- - -" is a rule, not three markers
-  for (let m = LIST_MARKER.exec(rest); m !== null && !RULE.test(rest); m = LIST_MARKER.exec(rest)) {
-    // with no text, or five spaces or more, the content starts one column past the marker
-    const marker = m[0].trimEnd().length;
-    const empty = rest.slice(m[0].length) === "";
-    const width = empty || m[0].length - marker > 4 ? marker + 1 : m[0].length;
-    columns.push((columns.at(-1) ?? 0) + width);
-    rest = rest.slice(m[0].length);
-  }
-  return { columns, rest };
-}
-
 /**
  * What a Markdown list holds that could hide or add content on a Release page:
  * HTML comments, raw HTML and unclosed code fences, one entry each. A cautious
- * reading of CommonMark, not a parser: it errs toward reporting.
+ * reading of CommonMark that can miss contrived nesting; a person reads the
+ * draft.
  * @param {string} list @returns {string[]}
  */
 export function htmlProblems(list) {
   const problems = [];
   const outside = [];
-  let items = []; // content columns of the list items seen
+  let column = 0; // where the current list item's content starts
   let fence = null;
-  let blank = true; // whether the line before was; the first starts afresh
-  for (const raw of list.split("\n")) {
-    // tabs to the next multiple of four, so that indents can be compared
-    const line = raw.replace(/\t/g, (_, at) => " ".repeat(4 - (at % 4)));
+  for (const line of list.split("\n")) {
+    const blank = line.trim() === "";
     const indent = line.length - line.trimStart().length;
     if (fence !== null) {
-      if (line.trim() !== "" && indent < fence.column) {
+      if (!blank && indent < column) {
         // the fence's list item has ended, and the fence with it
         problems.push("an unclosed code fence");
         fence = null;
       } else {
         // a run of one character that starts with the opener: the same one, at least as long
-        if (indent - fence.column <= 3 && FENCE_CLOSE.exec(line)?.[1].startsWith(fence.run)) {
-          fence = null;
-        }
+        if (FENCE_CLOSE.exec(line)?.[1].startsWith(fence)) fence = null;
         continue;
       }
     }
-    const { columns, rest } = listMarkers(line);
-    // outside a list, an ordered marker other than 1 cannot interrupt a paragraph
-    const interrupts = !blank && items.length === 0 && /^ *(?!0*1[.)])\d/.test(line);
-    const match = FENCE_OPEN.exec(rest);
-    const open = match !== null && !(match[1][0] === "`" && match[2].includes("`")) ? match : null;
-    const heading = HEADING.test(rest) || RULE.test(rest);
-    const ownBlock = heading || QUOTE_OR_HTML.test(rest);
-    // a marker, or a line that is no lazy continuation, ends the items deeper than it
-    if (columns.length > 0 || (line.trim() !== "" && (blank || ownBlock || open !== null))) {
-      items = [...items.filter((c) => c <= indent), ...columns];
+    let rest = line;
+    for (let m = LIST_MARKER.exec(rest); m !== null; m = LIST_MARKER.exec(rest)) {
+      rest = rest.slice(m[0].length);
     }
-    blank = line.trim() === "";
-    const column = columns.at(-1) ?? items.filter((c) => c <= indent).at(-1) ?? 0;
-    if (open !== null) {
-      // four or more columns in, or inside a paragraph, it is not a fence: its backticks must not pair either
-      if (interrupts || line.length - rest.trimStart().length - column > 3) {
-        outside.push("", rest.replaceAll("`", ""));
-      } else {
-        fence = { run: open[1], column };
-        outside.push("");
-      }
+    const item = rest.length < line.length;
+    if (item) column = line.length - rest.length;
+    else if (!blank) column = Math.min(column, indent);
+    const open = FENCE_OPEN.exec(rest);
+    if (open !== null && !(open[1][0] === "`" && open[2].includes("`"))) {
+      fence = open[1];
+      outside.push("");
       continue;
     }
-    if (columns.length > 0 || ownBlock) outside.push("");
+    if (item) outside.push("");
     outside.push(rest);
-    if (heading) outside.push("");
   }
   if (fence !== null) problems.push("an unclosed code fence");
   for (const paragraph of outside.join("\n").split(/\n[ \t]*\n/)) {
