@@ -256,6 +256,18 @@ async function waitForFile(file: string): Promise<void> {
   });
 }
 
+/** How many lines `file` has; 0 while it is missing or empty. */
+function lineCount(file: string): number {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8").trim();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw err;
+  }
+  return text === "" ? 0 : text.split("\n").length;
+}
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -1124,6 +1136,8 @@ describe("sandbox self-test", () => {
     );
     // the sibling folder is gone with the check's own
     expect(readdirSync(s.workDir)).toEqual([]);
+    // and the self-test deleted it itself: the sweep, which logs, found nothing
+    expect(log.lines.filter((l) => l.includes("removed leftover job folder"))).toEqual([]);
   });
 
   test.each([
@@ -2463,7 +2477,7 @@ describe("one heavy job at a time", () => {
     const base = await start({ ...s.config, landrunBin: lr.bin });
     const first = scad(base, "stl");
     // the self-test's four cases, then the render, which sleeps
-    await waitFor(() => readFileSync(lr.runsLog, "utf8").trim().split("\n").length >= 5);
+    await waitFor(() => lineCount(lr.runsLog) >= 5);
     const health = slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
     expect(health.busy).toBe(true);
     await expectBusy(await postSlice(base, sliceable()));
