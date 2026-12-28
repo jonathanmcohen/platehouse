@@ -273,6 +273,19 @@ describe("the page boundary", () => {
     expect(dialog?.contains(document.activeElement)).toBe(true);
   });
 
+  test("closing the upload dialog over a failed page puts focus on the main area", async () => {
+    await renderApp();
+    const drop = buttonNamed("Drop");
+    drop.focus();
+    await click(drop);
+    await act(async () => controls.breakLibrary?.());
+    await settle();
+
+    await click(buttonNamed("Close"));
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement?.id).toBe("ph-content");
+  });
+
   test("a lazy page whose chunk cannot be fetched shows the fallback", async () => {
     await renderApp();
     await click(sidebarLink("Activity"));

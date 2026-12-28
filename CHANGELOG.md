@@ -59,6 +59,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - Empty trash answers that it is emptying even when the server cannot read the time right after queueing it, instead of reporting an error ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
 - A Trash page opened while Empty trash was running now ends with "Empty trash has finished." instead of a count of only the models it saw go, which could be far fewer than were deleted ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
 - While Empty trash runs, the Trash page keeps saying so after a restore or a page change, until the job ends ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- Focus no longer falls to the page when the library's Try again ends signed out or finds the library empty, or when the upload dialog closes over a page that failed to show ([#533](https://github.com/jonathanmcohen/platehouse/issues/533)).
 
 ### Security
 

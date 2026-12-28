@@ -787,6 +787,81 @@ describe("reloads keep focus and place", () => {
     expect(buttonNamed(/try again/i)).toBeUndefined();
   });
 
+  test("a 401 on the notice's Try again puts focus on the signed-out sentence", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "https://platehouse.test");
+      if (url.pathname === "/app/api/library") return json({ error: "unauthorized" }, 401);
+      return answer(input, init);
+    });
+
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toMatch(/try again/i);
+    retry?.focus();
+    await click(retry);
+
+    const focused = document.activeElement as HTMLElement;
+    expect(focused.tagName).toBe("P");
+    expect(focused.closest('[role="alert"]')).not.toBeNull();
+    expect(focused.textContent).toBe("You are signed out. Reload the page to sign in again.");
+    expect(focused.tabIndex).toBe(-1);
+  });
+
+  test("a 401 on Try again leaves alone focus that moved meanwhile", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const answer = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "https://platehouse.test");
+      if (url.pathname !== "/app/api/library") return answer(input, init);
+      await gate;
+      return json({ error: "unauthorized" }, 401);
+    });
+
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    retry?.focus();
+    await click(retry);
+    const link = container.querySelector<HTMLAnchorElement>(".studio-grid a");
+    expect(link).not.toBeNull();
+    link?.focus();
+    release();
+    await settle();
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/signed out/i);
+    expect(document.activeElement).toBe(link);
+  });
+
+  test("Try again on an empty library puts focus on the heading", async () => {
+    stubServer(cards(0));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toMatch(/try again/i);
+
+    failPages = new Set();
+    retry?.focus();
+    await click(retry);
+
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    const heading = container.querySelector("h1");
+    expect(document.activeElement).toBe(heading);
+    expect(heading?.tabIndex).toBe(-1);
+  });
+
   test("a later good quiet reload removes the notice", async () => {
     stubServer(cards(10));
     await render(at(0));
