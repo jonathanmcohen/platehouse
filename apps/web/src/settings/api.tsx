@@ -183,8 +183,8 @@ export interface Loaded<T> {
    * than the one on screen is dropped (#254): two reads of one path can
    * answer out of order, such as a poll sent before a save answering after
    * the read that follows the save. A failure sets the error only when it says
-   * something about the answer on screen: one from before any answer, or from
-   * a read older than the one shown, sets none.
+   * something new: one that lands while the first read is still on its way, or
+   * from a read older than the answer or the error on screen, sets none.
    */
   reload(): Promise<boolean>;
 }
@@ -202,6 +202,8 @@ export function useAppApi<T>(path: string | null): Loaded<T> {
   const sent = useRef(0);
   /** The number of the GET whose answer is on screen. */
   const shown = useRef(0);
+  /** The number of the GET whose failure is on screen; 0 when none is. */
+  const failed = useRef(0);
   /** Whether an answer for the path is on screen. */
   const loaded = useRef(false);
   /** Updaters given before the first answer, applied to it when it lands. */
@@ -213,6 +215,7 @@ export function useAppApi<T>(path: string | null): Loaded<T> {
     let live = true;
     const mine = ++sent.current;
     loaded.current = false;
+    failed.current = 0;
     early.current = [];
     setData(undefined);
     setError(undefined);
@@ -220,6 +223,7 @@ export function useAppApi<T>(path: string | null): Loaded<T> {
       (value) => {
         if (!live || mine < shown.current) return;
         shown.current = mine;
+        failed.current = 0;
         loaded.current = true;
         const merged = early.current.reduce((now, update) => update(now), value);
         early.current = [];
@@ -228,7 +232,9 @@ export function useAppApi<T>(path: string | null): Loaded<T> {
       },
       (failure: unknown) => {
         // A newer answer is on screen: data and "could not load" never show together.
-        if (live && mine >= shown.current) setError(errorText(failure, words.current));
+        if (!live || mine < shown.current) return;
+        failed.current = mine;
+        setError(errorText(failure, words.current));
       },
     );
     return () => {
@@ -260,6 +266,7 @@ export function useAppApi<T>(path: string | null): Loaded<T> {
       // A newer answer is already on screen: it holds at least what this one would.
       if (mine < shown.current) return true;
       shown.current = mine;
+      failed.current = 0;
       loaded.current = true;
       const merged = early.current.reduce((now, update) => update(now), value);
       early.current = [];
@@ -268,15 +275,17 @@ export function useAppApi<T>(path: string | null): Loaded<T> {
       return true;
     } catch (failure) {
       if (current.current !== path) return false;
-      // With nothing loaded, the first read decides what the page says: its
-      // answer, or its own error, which stays. A read older than the one on
-      // screen says nothing about it (#534).
-      if (!loaded.current || mine < shown.current) return false;
+      // A read older than the answer or the error on screen says nothing new (#534).
+      if (mine < shown.current || mine < failed.current) return false;
+      // While the first read is on its way, it decides what the page says.
+      if (!loaded.current && failed.current === 0) return false;
+      failed.current = mine;
       // The last good data stays on a failed refresh: blanking a list because
       // one poll failed is worse than a list a moment old. So the words must
-      // not claim nothing loaded: they say the refresh failed, and why.
+      // not claim nothing loaded: with data on screen they say the refresh
+      // failed (and why); with none, the plain reason is the whole story.
       const reason = errorText(failure, words.current);
-      setError(words.current.t("api.refreshFailed", { reason }));
+      setError(loaded.current ? words.current.t("api.refreshFailed", { reason }) : reason);
       return false;
     }
   }, [path]);
