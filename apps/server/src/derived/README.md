@@ -77,8 +77,8 @@ HTML.
 
 A slicer that cannot render right now uses no retry (SlicerDown): one
 that takes no connection at all (stopped, restarting or being re-pulled,
-so it never saw the file), or one that answers that OpenSCAD renders are
-off because its sandbox self-test failed. Neither says anything about the
+so it never saw the file), or one that answers 404 because its image is
+older than this app and lacks the route. Neither says anything about the
 file, so the job records nothing: it sends the same job again to start
 after a wait (retryDelay doubled on each wait, at most
 SLICER_DOWN_MAX_WAIT_SECONDS) and completes. The file stays 'pending', a
@@ -95,7 +95,9 @@ and whose previous version is kept), no job is sent, and no retry is
 used. The job reads the deadline only when it runs, so the render ends on
 its first run after the deadline: one wait (at most 15 minutes) past it
 when the slicer queue is otherwise empty, and later when other jobs are
-queued ahead of it, since the queue runs one job at a time.
+queued ahead of it, since the queue runs one job at a time. A slicer whose
+sandbox is off (SandboxOff) is not waited for: the job ends at once, with no
+retry.
 
 A store that cannot be reached (StoreUnavailable, reading the source or
 storing the renders) is handled the same way, as the estimate jobs handle it: it

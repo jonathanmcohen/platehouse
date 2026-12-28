@@ -319,10 +319,12 @@ export function replaceSandboxMessage(reason: SandboxOffBody["reason"]): string 
 }
 
 /**
- * Every derived_message a sandbox refusal of this kind can leave, which
- * requeueSandboxOff looks for: the sentence alone, or after the sentence
- * saying the file still shows renders of an earlier source. A program's own
- * message, which a file can shape, never matches one exactly.
+ * Every derived_message requeueSandboxOff looks for, for this kind: the
+ * sandbox sentence alone, or after the sentence saying the file still shows
+ * renders of an earlier source. A refused replacement of a file whose current
+ * source has a render leaves a replace sentence (replaceSandboxMessage),
+ * which is not one. A program's own message, which a file can shape, never
+ * matches one exactly.
  */
 export function sandboxRequeueForms(kind: "scad" | "step"): string[] {
   const [kernel, check] =
