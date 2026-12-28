@@ -378,12 +378,14 @@ const REFUSED_STATUS = ["EXPKEYSIG", "REVKEYSIG", "EXPSIG", "BADSIG", "ERRSIG", 
 
 // The clear text of a signed SHASUMS256.txt.asc, once gpgv has checked its
 // signature against the keyring at keyringPath, whose sha256 must be
-// keyringSha256. gpgv writes the clear text as it reads, before it rejects a
-// file, so its output is used only when gpgv exits 0 and its status lines
-// (--status-fd) hold exactly one VALIDSIG whose primary key fingerprint is in
-// fingerprints, and none of REFUSED_STATUS. Throws when the keyring is not the
-// pinned one (before gpgv runs), when the list claims a signer not in the
-// keyring (naming the claimed key), when the signature does not verify, when
+// keyringSha256. The keyring is read once, and gpgv reads a 0600 copy of the
+// hashed bytes in its private home, not the caller's file. gpgv writes the
+// clear text as it reads, before it rejects a file, so its output is used only
+// when gpgv exits 0 and its status lines (--status-fd) hold exactly one
+// VALIDSIG whose primary key fingerprint is in fingerprints, and none of
+// REFUSED_STATUS. Throws when the keyring is not the pinned one (before gpgv
+// runs), when the list claims a signer not in the keyring (naming the claimed
+// key), when the signature does not verify, when
 // the key has expired or been revoked, when the signer is not allowed, or when
 // gpgv is not installed.
 export function verifySignedShasums({
@@ -393,7 +395,8 @@ export function verifySignedShasums({
   fingerprints = NODE_RELEASE_KEY_FINGERPRINTS,
   gpgv = "gpgv",
 }) {
-  const got = createHash("sha256").update(readFileSync(keyringPath)).digest("hex");
+  const keyring = readFileSync(keyringPath);
+  const got = createHash("sha256").update(keyring).digest("hex");
   if (got !== keyringSha256) {
     throw new Error(
       `the Node release keyring ${keyringPath} has sha256 ${got}, not the pinned ${keyringSha256} (NODE_RELEASE_KEYRING_SHA256)`,
@@ -401,20 +404,12 @@ export function verifySignedShasums({
   }
   const home = mkdtempSync(join(tmpdir(), "gpgv-"));
   try {
+    const copy = join(home, "node-release-keys");
+    writeFileSync(copy, keyring, { mode: 0o600, flag: "wx" });
     // An absolute keyring path: gpgv looks for a bare name in its home.
     const r = spawnSync(
       gpgv,
-      [
-        "--homedir",
-        home,
-        "--status-fd",
-        "3",
-        "--keyring",
-        resolve(keyringPath),
-        "--output",
-        "-",
-        resolve(ascPath),
-      ],
+      ["--homedir", home, "--status-fd", "3", "--keyring", copy, "--output", "-", resolve(ascPath)],
       {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe", "pipe"],

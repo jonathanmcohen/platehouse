@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -365,6 +365,14 @@ test("nodeSha: refuses a file that is not listed, listed twice, or listed with a
 //   awk '!done && /^3/ { sub(/^3/, "5"); done = 1 } 1' "$work/a.asc" >"$out/SHASUMS256.tampered.txt.asc"
 //   gpgconf --homedir "$work/a" --kill all; gpgconf --homedir "$work/b" --kill all; rm -rf "$work"
 //
+// keyring.kbx is the same public key of A in a keybox, the format of Node's
+// own ring, made from keyring.gpg:
+//
+//   work="$(mktemp -d)"; mkdir -m 700 "$work/home"
+//   gpg --homedir "$work/home" --batch --no-default-keyring --keyring "$work/keyring.kbx" --import "$out/keyring.gpg"
+//   cp "$work/keyring.kbx" "$out/keyring.kbx"
+//   gpgconf --homedir "$work/home" --kill all; rm -rf "$work"
+//
 // Two more throwaway keys, C and D, each with its own keyring, give a good
 // signature from a key gpgv still accepts but must not be trusted: C expired
 // the day after it signed (made and used with a faked clock on 2020-01-01),
@@ -555,6 +563,87 @@ test("verifySignedShasums: a keyring that is not the pinned one is refused befor
 test("verifySignedShasums: a gpgv that cannot start says gpgv is not installed", () => {
   assert.throws(() => verifyFixture("SHASUMS256.txt.asc", { gpgv: "/nonexistent/gpgv" }), /gpgv is not installed/);
 });
+
+test("the keybox fixture is a keybox holding key A", () => {
+  assert.equal(readFileSync(fixture("keyring.kbx")).subarray(8, 12).toString("latin1"), "KBXf");
+});
+
+for (const name of ["keyring.gpg", "keyring.kbx"]) {
+  test(`verifySignedShasums: a list signed by an allowed key gives its text, from a ${name}`, needGpgv, () => {
+    const ring = fixture(name);
+    const text = verifySignedShasums({
+      ascPath: fixture("SHASUMS256.txt.asc"),
+      keyringPath: ring,
+      keyringSha256: createHash("sha256").update(readFileSync(ring)).digest("hex"),
+      fingerprints: [FIX_FINGERPRINT],
+    });
+    assert.equal(nodeSha(text, "node-v26.2.0-linux-x64.tar.xz"), hex("3"));
+  });
+}
+
+// A stand-in gpgv that records what it was handed, as JSON in dir: its argv,
+// the modes of the keyring and the home, and the sha256 of the keyring's bytes
+// while it runs. It first runs the script in before, then answers as one
+// allowed good signature over body.
+const recordingGpgv = (dir, { body, before = "" }) => {
+  const path = join(dir, "recording-gpgv");
+  const record = join(dir, "record.json");
+  const valid = `[GNUPG:] VALIDSIG ${FIX_FINGERPRINT} 2026-11-25 1795639258 0 4 0 1 8 01 ${FIX_FINGERPRINT}\n`;
+  writeFileSync(
+    path,
+    [
+      "#!/usr/bin/env node",
+      'const fs = require("node:fs");',
+      'const { createHash } = require("node:crypto");',
+      "const argv = process.argv.slice(2);",
+      'const after = (flag) => argv[argv.indexOf(flag) + 1];',
+      'const keyring = after("--keyring");',
+      before,
+      `fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({`,
+      "  argv,",
+      "  keyringMode: fs.statSync(keyring).mode & 0o777,",
+      '  homeMode: fs.statSync(after("--homedir")).mode & 0o777,',
+      '  sha256: createHash("sha256").update(fs.readFileSync(keyring)).digest("hex"),',
+      "}));",
+      `fs.writeSync(1, ${JSON.stringify(body)});`,
+      `fs.writeSync(3, ${JSON.stringify(valid)});`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const seen = () => {
+    const r = JSON.parse(readFileSync(record, "utf8"));
+    const after = (flag) => r.argv[r.argv.indexOf(flag) + 1];
+    return { ...r, keyring: after("--keyring"), home: after("--homedir") };
+  };
+  return { path, seen };
+};
+
+test("verifySignedShasums: gpgv reads a private copy of the hashed keyring", () =>
+  inScratch((dir) => {
+    const body = `${hex("3")}  node-v26.2.0-linux-x64.tar.xz\n`;
+    const fake = recordingGpgv(dir, { body });
+    assert.equal(verifyFixture("SHASUMS256.txt.asc", { gpgv: fake.path }), body);
+    const seen = fake.seen();
+    assert.ok(seen.keyring.startsWith(`${seen.home}/`), `${seen.keyring} is in ${seen.home}`);
+    assert.equal(basename(seen.keyring), "node-release-keys");
+    assert.notEqual(seen.keyring, resolve(FIX_KEYRING));
+    assert.equal(seen.keyringMode, 0o600);
+    assert.equal(seen.homeMode, 0o700);
+    assert.equal(seen.sha256, FIX_SHA);
+    assert.ok(!existsSync(seen.keyring), "the copy is removed");
+    assert.ok(!existsSync(seen.home), "the home is removed");
+  }));
+
+test("verifySignedShasums: replacing the caller's keyring after the hash changes nothing gpgv reads", () =>
+  inScratch((dir) => {
+    const ring = join(dir, "keyring.gpg");
+    copyFileSync(FIX_KEYRING, ring);
+    const fake = recordingGpgv(dir, { body: "", before: `fs.writeFileSync(${JSON.stringify(ring)}, "other");` });
+    verifyFixture("SHASUMS256.txt.asc", { keyringPath: ring, gpgv: fake.path });
+    assert.equal(readFileSync(ring, "utf8"), "other", "the caller's file was replaced while gpgv ran");
+    assert.equal(fake.seen().sha256, FIX_SHA);
+  }));
 
 test("the Node release keyring is pinned to a commit of nodejs/release-keys, a sha256 and its keys' fingerprints", () => {
   assert.match(NODE_RELEASE_KEYS_COMMIT, /^[0-9a-f]{40}$/);
