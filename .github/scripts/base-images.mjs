@@ -78,9 +78,9 @@ export const FILES = [...DIGEST_FILES, NODE_VERSION_FILE, E2E_COMPOSE, ROOT_READ
 // gpgv reads; this pins that keyring to a commit and its sha256. Move both,
 // in a reviewed pull request, when Node has a new releaser (RELEASING.md,
 // "Node release keys").
-export const NODE_RELEASE_KEYS_COMMIT = "481637f813e912c4aa3622d7964ab426c97b8e8d";
+export const NODE_RELEASE_KEYS_COMMIT = "aa9c60e03ede6da1e133786ee621a6083b3a5e71";
 export const NODE_RELEASE_KEYRING_SHA256 =
-  "140f2ad5260fd62773b6243ce8e1d3009645d558f121b8262c55e383dc285932";
+  "1a27df3b391ebb75841536d27cc649c2baca2b8ad6588eb035b42e492c7bfab7";
 export const NODE_KEYRING_URL = `https://raw.githubusercontent.com/nodejs/release-keys/${NODE_RELEASE_KEYS_COMMIT}/gpg-only-active-keys/pubring.kbx`;
 // The same keyring as nodejs/release-keys has it now. It is only compared with
 // the pin, so the weekly run can say the pin is behind; gpgv never reads it.
@@ -93,7 +93,7 @@ export const NODE_KEYRING_MAIN_URL =
 export const NODE_RELEASE_KEY_FINGERPRINTS = [
   "5BE8A3F6C8A5C01D106C0AD820B1A390B168D356",
   "DD792F5973C6DE52C432CBDAC77ABFA00DDBF2B7",
-  "CC68F5A3106FF448322E48ED27F5E38D5B0A215F",
+  "F97B429D4DB00B9643F6A4C645D265CD0412B8B5",
   "890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4",
   "C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C",
   "108F52B48DB57BB0CC439B2997B01419BD92F80A",
