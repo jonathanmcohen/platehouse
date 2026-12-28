@@ -19,6 +19,7 @@
 #     does not exist, as in rc-tag.yml; any other error fails the run.
 # So whichever of release and slicer-image finishes last opens the draft, a
 # failed run opens nothing, and the runs after it find the Release and stop.
+# A run that stops at Which tag never sets up Buildx or logs in to GHCR.
 #
 # When it runs: after every run of release or slicer-image finishes, whatever
 # its result, and by hand from main with the tag (workflow_dispatch). Runs for
@@ -113,16 +114,6 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       # The tag: the input on a run by hand, else the triggering run's branch,
       # which is the tag for a tag push. Only a pushed vX.Y.Z with no Release
       # yet goes on. The tag is checked before anything else reads it.
@@ -172,6 +163,18 @@ jobs:
             echo "version=${tag#v}"
           } >>"$GITHUB_OUTPUT"
           echo "${tag}: a pushed release tag with no Release yet"
+
+      - name: Set up Buildx
+        if: ${{ steps.tag.outputs.go == 'true' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: ${{ steps.tag.outputs.go == 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       # Both version tags must be in the registry. The run of whichever
       # workflow finishes last finds both and goes on.

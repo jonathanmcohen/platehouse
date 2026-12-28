@@ -3438,13 +3438,21 @@ test("release-notes: no run block or one-line run expands an expression", () => 
   }
 });
 
-// The draft is written only when the tag step said go, and only when both
-// images are out.
-test("release-notes: the images step runs only for a release tag, and the draft only when both images are out", () => {
+// Which tag comes before anything that needs the registry, so a run that stops
+// there sets up no builder and logs in nowhere. The draft is written only when
+// both images are out.
+test("release-notes: Which tag runs before Buildx and the GHCR login, which run only for a release tag; the draft only when both images are out", () => {
   const job = jobBlock(notesText(), "draft");
+  assert.deepEqual(
+    jobSteps(job).map((s) => s.match(/^ {6}- name: (.+)\n/)?.[1]),
+    ["Run only from main", "Check out", "Set up Node", "Which tag", "Set up Buildx", "Log in to GHCR", "Are both images out", "Write the draft"],
+  );
+  for (const name of ["Set up Buildx", "Log in to GHCR"]) {
+    assert.ok(stepBlock(job, name).includes("\n        if: ${{ steps.tag.outputs.go == 'true' }}\n"), name);
+  }
   assert.ok(stepBlock(job, "Are both images out").includes("\n        if: ${{ steps.tag.outputs.go == 'true' }}\n"));
   assert.ok(stepBlock(job, "Write the draft").includes("\n        if: ${{ steps.images.outputs.go == 'true' }}\n"));
-  for (const name of ["Run only from main", "Which tag"]) assert.doesNotMatch(stepBlock(job, name), /\n {8}if:/, name);
+  for (const name of ["Run only from main", "Check out", "Set up Node", "Which tag"]) assert.doesNotMatch(stepBlock(job, name), /\n {8}if:/, name);
 });
 
 test("release-notes: the main-only check runs first and refuses any other ref", () => {
