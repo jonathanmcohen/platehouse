@@ -3846,6 +3846,9 @@ test("RELEASING.md describes the draft Release", () => {
 // The publish block, pasted into bash or zsh as the maintainer would, with the
 // real scripts and a fake gh. It runs in a scratch directory holding a copy of
 // .github/scripts, and the draft links no advisory, so nothing is fetched.
+// The block publishes, so the shells must not reach a real gh: they read no
+// startup files (zsh still reads /etc/zshenv), HOME and gh's config are in the
+// scratch directory, and the block runs only if gh is the fake one.
 test("RELEASING.md's publish block stops on a failed tag list, and publishes by it otherwise", () => {
   const readme = readFileSync(join(ROOT, "RELEASING.md"), "utf8");
   const blocks = [...readme.matchAll(/^ *```sh\n([\s\S]*?)^ *```$/gm)].map((m) => m[1]);
@@ -3875,16 +3878,25 @@ test("RELEASING.md's publish block stops on a failed tag list, and publishes by 
       ].join("\n"),
       { mode: 0o755 },
     );
-    const shells = ["bash", "zsh"].filter((shell) => !spawnSync(shell, ["-c", "true"]).error);
+    const flags = { bash: ["--noprofile", "--norc"], zsh: ["-f"] };
+    const isolated = {
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: dir,
+      GH_CONFIG_DIR: join(dir, "gh-config"),
+      GH_TOKEN: "fixture",
+    };
+    const shells = ["bash", "zsh"].filter((shell) => !spawnSync(shell, [...flags[shell], "-c", "true"], { env: isolated }).error);
     assert.ok(shells.includes("bash"));
+    const onlyFake = '[ "$(command -v gh)" = "$FAKE_GH" ] || { echo "gh is not the fake: $(command -v gh)" >&2; exit 97; }\n';
     const log = join(dir, "edit.log");
     const paste = (shell, env) => {
       rmSync(log, { force: true });
-      const r = spawnSync(shell, ["-c", block.replaceAll("vX.Y.Z", "v0.1.2")], {
+      const r = spawnSync(shell, [...flags[shell], "-c", onlyFake + block.replaceAll("vX.Y.Z", "v0.1.2")], {
         cwd: dir,
         encoding: "utf8",
-        env: { PATH: `${bin}:${process.env.PATH}`, ...env },
+        env: { ...isolated, FAKE_GH: join(bin, "gh"), ...env },
       });
+      assert.notEqual(r.status, 97, `${shell}: ${r.stderr}`);
       return { ...r, edit: existsSync(log) ? readFileSync(log, "utf8") : "" };
     };
     const edit = (latest) => `release edit v0.1.2 --draft=false --latest=${latest} --repo jonathanmcohen/platehouse\n`;
