@@ -21,8 +21,9 @@
 // everywhere ends this session too, so the page says so and offers a Sign in
 // link instead of reading the list again.
 // When the dialog closes, focus goes where the outcome is: Cancel puts it back
-// on that person's Sign out button, a sign-out on the section heading, since
-// the row's own button may be gone, and a refusal on the refusal itself. The
+// on that person's Sign out button, or on the section heading when the row has
+// gone from the list meanwhile, a sign-out on the section heading, since the
+// row's own button may be gone, and a refusal on the refusal itself. The
 // refusal is not a live region: focus landing on it is what reads it out.
 //
 // A person is always named with their OIDC subject beside their name, in the
@@ -124,6 +125,12 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
   const unknownNoteId = useId();
   const users = list.data?.users ?? [];
   const unknownTokens = list.data?.unknownTokens ?? 0;
+
+  function cancel() {
+    // The row can leave the list while its dialog is open, taking its button.
+    if (closeFocus.current?.isConnected !== true) closeFocus.current = heading.current;
+    setAsking(null);
+  }
 
   function shown(user: KnownUser): string {
     const label = userLabel(t, user);
@@ -245,7 +252,7 @@ export function SignOutEverywhere({ onTokensRevoked }: { onTokensRevoked(): void
           message={t("signOut.confirmMessage", { name: shown(asking) })}
           confirmLabel={t("signOut.confirm")}
           onConfirm={() => signOut(asking)}
-          onCancel={() => setAsking(null)}
+          onCancel={cancel}
           returnFocusTo={closeFocus}
         >
           <div className="ph-check">
