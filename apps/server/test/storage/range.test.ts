@@ -75,7 +75,8 @@ describe("getBlobRange", () => {
   });
 
   // An answer that is not the range asked for, from a store that ignored the
-  // Range or sent a malformed Content-Range: that is about the store.
+  // Range, sent a malformed Content-Range, or stopped short although the
+  // object goes on: that is about the store.
   it.each([
     ["a 200 with the whole body and no content-range", 200, undefined],
     ["another start", 206, "bytes 0-4/100"],
@@ -84,6 +85,7 @@ describe("getBlobRange", () => {
     ["an end beyond the one asked for", 206, "bytes 10-99/100"],
     ["a last byte before the first", 206, "bytes 10-5/100"],
     ["a total smaller than the last byte", 206, "bytes 10-14/12"],
+    ["a last byte short of the one asked for", 206, "bytes 10-12/100"],
   ])("refuses %s as RangeIgnored", async (_why, status, contentRange) => {
     const { fake, store } = await fakeAt(() => ({
       status,
@@ -100,13 +102,12 @@ describe("getBlobRange", () => {
     expect(fake.requests).toHaveLength(1);
   });
 
-  // A well-formed answer from the right start that stops short of the end
-  // asked for: S3 cuts a range at the object's last byte, so the object is
+  // A well-formed answer from the right start that stops at the object's last
+  // byte, short of the end asked for: S3 cuts a range there, so the object is
   // shorter than the caller recorded. That is about the one object.
   it.each([
     ["the object ends inside the range", "bytes 10-11/12"],
     ["the object ends at the range's start", "bytes 10-10/11"],
-    ["a last byte short of the one asked for", "bytes 10-12/100"],
   ])("refuses an answer where %s as SizeMismatch", async (_why, contentRange) => {
     const { fake, store } = await fakeAt(() => ({
       status: 206,

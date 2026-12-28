@@ -76,13 +76,14 @@ export interface BlobStore {
    * Content-Range, is objectSize(stream), as for getBlobStream. An answer
    * whose Content-Range is missing or malformed, starts anywhere but start,
    * or runs past end - 1 is refused with StoreError(GetObject, RangeIgnored):
-   * the store did not honour the range. A well-formed answer from start that
-   * stops short of end - 1 (the object is shorter than the range asked for)
-   * is refused with StoreError(GetObject, SizeMismatch), which is about the
-   * one object. Either way the body is destroyed, and only an answer for
-   * exactly the range asked for is returned. The header is not the body: the
-   * caller still counts the bytes it reads. A start or end that is not a
-   * whole number, or a range that is empty or runs backwards, is a
+   * the store did not honour the range. So is one that stops short of end - 1
+   * although the object goes on. Only a well-formed answer from start that
+   * stops at the object's last byte, short of end - 1 (the object really ends
+   * inside the range), is refused with StoreError(GetObject, SizeMismatch),
+   * which is about the one object. Either way the body is destroyed, and only
+   * an answer for exactly the range asked for is returned. The header is not
+   * the body: the caller still counts the bytes it reads. A start or end that
+   * is not a whole number, or a range that is empty or runs backwards, is a
    * RangeError, thrown before anything is sent. With a signal, an abort ends
    * the request, and the bytes while they are read, with an AbortError (never
    * a store error, so a stopped read never reads as an outage); a signal
@@ -350,9 +351,10 @@ export function createBlobStore(s3: Config["s3"], options: BlobStoreOptions = {}
       // A store that ignored the Range sends the whole object with no
       // Content-Range (or another one): refuse it, so a caller never takes
       // bytes from the wrong place as the range it asked for. A well-formed
-      // answer from the right start that stops short is S3 cutting the range
-      // at the object's last byte: the object is shorter than asked, which is
-      // about the one object, not the store.
+      // answer from the right start that stops short at the object's last
+      // byte is S3 cutting the range there: the object is shorter than asked,
+      // which is about the one object, not the store. One that stops short
+      // anywhere else is the store not honouring the range.
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange ?? "");
       const first = match ? Number(match[1]) : Number.NaN;
       const last = match ? Number(match[2]) : Number.NaN;
@@ -365,7 +367,8 @@ export function createBlobStore(s3: Config["s3"], options: BlobStoreOptions = {}
       }
       if (last < end - 1) {
         body.destroy();
-        throw new StoreError("GetObject", "SizeMismatch");
+        const objectEnds = last === total - 1 && total < end;
+        throw new StoreError("GetObject", objectEnds ? "SizeMismatch" : "RangeIgnored");
       }
       const out = reportObjectSize(withStoreErrors(body, "GetObject"), total);
       if (signal) {

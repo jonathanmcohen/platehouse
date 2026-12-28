@@ -177,8 +177,8 @@ export interface DeliveryLibrary {
    * A stored blob of a live model and its bytes, the part pickRange chooses
    * or all of them (readStored), or RangeNotSatisfiable with no store call;
    * errors as blobHead, StoreError (RangeIgnored) when the store did not
-   * honour the range, and StoreError (SizeMismatch) when the object is
-   * shorter than the range.
+   * honour the range or stopped short of it although the object goes on, and
+   * StoreError (SizeMismatch) when the object really ends inside the range.
    */
   openBlob(
     id: string,
