@@ -862,6 +862,61 @@ describe("reloads keep focus and place", () => {
     expect(heading?.tabIndex).toBe(-1);
   });
 
+  test("a page change after a failed Try again goes to the count, never the heading", async () => {
+    stubServer(cards(171));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    retry?.focus();
+    await click(retry);
+    expect(document.activeElement).toBe(retry);
+
+    const answer = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal("fetch", (...args: Parameters<typeof fetch>) => gate.then(() => answer(...args)));
+    const next = pagerLink("Page 2");
+    next?.focus();
+    await click(next);
+    expect(container.textContent).toMatch(/loading/i);
+    expect(document.activeElement).not.toBe(container.querySelector("h1"));
+
+    release();
+    await settle();
+    expect(cardNames()[0]).toBe("Model 049");
+    expect(document.activeElement?.id).toBe("ph-library-count");
+  });
+
+  test("Back from a card after a failed Try again does not put focus on the heading", async () => {
+    stubServer(cards(171));
+    const onPageTwo = (refreshKey: number) => (
+      <MemoryRouter initialEntries={["/", "/?page=2"]} initialIndex={1}>
+        <Probe />
+        <Routes>
+          <Route path="/" element={<LibraryPage refreshKey={refreshKey} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await render(onPageTwo(0));
+    failPages = new Set([2]);
+    await act(async () => root.render(onPageTwo(1)));
+    await settle();
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    retry?.focus();
+    await click(retry);
+    expect(document.activeElement).toBe(retry);
+
+    container.querySelector<HTMLAnchorElement>(".studio-grid a")?.focus();
+    await act(async () => navigate(-1));
+    await settle();
+    expect(cardNames()[0]).toBe("Model 001");
+    expect(document.activeElement).not.toBe(container.querySelector("h1"));
+  });
+
   test("a later good quiet reload removes the notice", async () => {
     stubServer(cards(10));
     await render(at(0));

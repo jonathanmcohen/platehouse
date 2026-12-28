@@ -235,7 +235,11 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
   );
   /** Bumped by the notice's Try again: a quiet reload, so it is not part of `asked`. */
   const [quietAttempt, setQuietAttempt] = useState(0);
-  /** The notice's Try again was clicked: once the notice goes, focus is owed to the count. */
+  /**
+   * The notice's Try again was clicked: if its button goes with focus on it, focus is owed to
+   * the count, the heading of an empty library, or the signed-out sentence. A load that is not
+   * quiet ends this.
+   */
   const retriedNotice = useRef(false);
   /** Bumped after a bulk action: the grid reloads in place, keeping the cards shown. */
   const [changedKey, setChangedKey] = useState(0);
@@ -573,6 +577,8 @@ export function LibraryPage({ onFiles, refreshKey = 0 }: LibraryPageProps) {
     if (quiet) focusCount.current = false;
     loadedFor.current = asked;
     if (!quiet) {
+      // The notice goes because of this load, not its Try again: focus is not owed to that.
+      retriedNotice.current = false;
       setLoad({ state: "loading" });
       setRefreshFailed(null);
     } else {
