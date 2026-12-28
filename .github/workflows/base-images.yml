@@ -389,6 +389,8 @@ jobs:
           fi
 
           runs="${SERVER_URL}/${REPO}/actions/workflows/ci.yml?query=branch%3A${BRANCH//\//%2F}"
+          unless=""
+          if [ -n "$KEYRING_NOTE" ]; then unless=", unless the Node release keys note below says not to"; fi
           {
             echo "The app image, the slicer image and the slicing gate image pin their base images by digest (ARG BASE), and the slicer and the gate download Node with a pinned sha256. Dependabot and other updaters do not read ARG-based images, and apt upgrade does not move a digest-frozen Node, so nothing else proposes these updates. This weekly pull request moves ${what} to what Docker Hub and nodejs.org serve today."
             echo ""
@@ -400,7 +402,7 @@ jobs:
             echo ""
             echo "**Checks:** GitHub holds the usual pull request checks of a pull request a workflow opened until someone approves them, so the workflow has started the full ci workflow on this branch itself: ${runs}. It builds the app image and both slicing images, runs their tests, and fails on a fixable OS finding of HIGH or CRITICAL and a fixable library finding of CRITICAL in the app image. If the merge box offers to approve workflows for this pull request, approving runs the same checks a second time; it is not needed."
             echo ""
-            echo "**To merge:** merge when ci is green. Merging publishes nothing: the published images get the new bases with their next build. If the update breaks a build or a test, fix it on another branch, because the next run replaces this one, or close this pull request; the next weekly run opens a new one."
+            echo "**To merge:** merge when ci is green${unless}. Merging publishes nothing: the published images get the new bases with their next build. If the update breaks a build or a test, fix it on another branch, because the next run replaces this one, or close this pull request; the next weekly run opens a new one."
             if [ -n "$replaced" ]; then
               echo ""
               echo "This replaces #${replaced}, which ${was} and was not merged."

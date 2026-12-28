@@ -1443,11 +1443,16 @@ test("base-images pr: the body says what moved and why, and where the checks are
   assert.doesNotMatch(body, /[^\x00-\x7F]/);
   assert.doesNotMatch(body.replace(/`[^`\n]*`/g, ""), /<\/?[A-Za-z][^<>]*>/, "no bare tag-like text");
   assert.doesNotMatch(body, /Node release keys/, "no keyring note unless it moved");
+  assert.ok(body.includes("**To merge:** merge when ci is green. Merging publishes nothing: "), body);
 });
 
 test("base-images pr: the body carries the note when Node's release keyring has moved", () => {
   const body = prRun({ KEYRING_NOTE }).files["posted.md"];
   assert.ok(body.includes(`\n\n**Node release keys:** ${KEYRING_NOTE}\n\nOpened by the base-images workflow: `), body);
+  assert.ok(
+    body.includes("**To merge:** merge when ci is green, unless the Node release keys note below says not to. Merging publishes nothing: "),
+    body,
+  );
   assert.doesNotMatch(body, /[^\x00-\x7F]/);
   assert.doesNotMatch(body.replace(/`[^`\n]*`/g, ""), /<\/?[A-Za-z][^<>]*>/, "no bare tag-like text");
 });
