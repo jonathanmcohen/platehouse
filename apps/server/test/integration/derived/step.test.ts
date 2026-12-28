@@ -82,6 +82,48 @@ async function uploadStep(text: string, name = "Housing.step") {
   return env.ingestDerived.ingestFile({ tmpPath: path, originalName: name, target: "new" });
 }
 
+/** A slicer whose health says its sandbox is on, and a batch that takes every file waiting for it. */
+function sandboxOn(): Partial<DerivedDeps> {
+  return {
+    backfillBatch: 1000,
+    slicerState: {
+      current: async () => ({
+        timeouts: { sliceSeconds: 180, scadSeconds: 120, stepSeconds: 120, uploadSeconds: 600 },
+        sandbox: { state: "on", reason: null, detail: null, allowUnsandboxed: false },
+      }),
+    },
+  };
+}
+
+/** A second createDerived with deps overridden, whose jobs the env's worker runs. */
+function liveDerived(overrides: Partial<DerivedDeps>) {
+  return createDerived({
+    db: env.db,
+    store: env.store,
+    slicerUrl: env.stub.url,
+    queue: env.boss,
+    retryDelaySeconds: 1,
+    ...overrides,
+  });
+}
+
+/**
+ * Runs the sandbox requeue with the sandbox on, once no job of an earlier run
+ * is still queued (a run does nothing while one is), and returns the file's
+ * requeue jobs, in any state.
+ */
+async function requeueWithSandboxOn(fileId: string) {
+  await until(
+    () => env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { requeue: true }, queued: true }),
+    (jobs) => jobs.length === 0,
+  );
+  expect(
+    await liveDerived(sandboxOn()).requeueSandboxOff(new Date()),
+    "files the requeue queued",
+  ).toBeGreaterThanOrEqual(1);
+  return env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId, requeue: true } });
+}
+
 /** Before OpenSCAD's message when it rejects the mesh's preview (issue #316). */
 const PREVIEW_REJECTED = "The preview picture could not be rendered. OpenSCAD said:";
 
@@ -198,6 +240,125 @@ describe("STEP meshes", () => {
     expect(jobs[0]?.output).toMatchObject({ status: "failed", reason: "sandbox_off" });
     expect(jobs[0]?.retryCount).toBe(0);
   });
+
+  test.each([
+    ["old_kernel", DERIVED_MESSAGES.convertSandboxOffKernel],
+    ["check_failed", DERIVED_MESSAGES.convertSandboxOffCheck],
+  ] as const)(
+    "a replacement refused while the sandbox is off, of a STEP file that never converted, is converted from its own source once the sandbox is on (%s)",
+    async (reason, sentence) => {
+      env.stub.renders.always("/v1/step/glb", sandboxOff(reason));
+      const text = uniqueStep(`never converted ${reason}`);
+      const { modelId, fileId } = await uploadStep(text);
+      const before = await settledFile(env, fileId);
+      expect(before, "the file after its first conversion was refused").toMatchObject({
+        meshBlobId: null,
+        derivedStatus: "failed",
+        derivedMessage: sentence,
+      });
+
+      await env.derived.replaceFile(
+        fileId,
+        await writeUpload(env, uniqueStep(`never converted, replacement ${reason}`)),
+      );
+      // Its jobs have ended, so none of them stops the requeue below.
+      await settledJobs(env, fileId);
+      expect(
+        await env.repos.files.get(fileId),
+        "the file after the replacement was refused",
+      ).toMatchObject({
+        blobId: before.blobId,
+        derivedStatus: "failed",
+        derivedMessage: sentence,
+      });
+
+      env.stub.renders.reset();
+      const requeued = await requeueWithSandboxOn(fileId);
+      expect(requeued, "requeue jobs of the file").toHaveLength(1);
+      expect(requeued[0]?.data.sourceBlobId).toBe(before.blobId);
+
+      const after = await settledFile(env, fileId);
+      expect(after, "the file after the requeued conversion").toMatchObject({
+        blobId: before.blobId,
+        derivedStatus: "ok",
+        derivedMessage: null,
+      });
+      const mesh = (await blobsOf(env, modelId)).find((b) => b.id === after.meshBlobId);
+      expect(await readObject(env, mesh?.key ?? "")).toEqual(renderedBytes("/v1/step/glb", text));
+      await settledJobs(env, fileId);
+    },
+  );
+
+  test.each([
+    [
+      "old_kernel",
+      DERIVED_MESSAGES.replaceSandboxOffKernel,
+      DERIVED_MESSAGES.convertSandboxOffKernel,
+    ],
+    [
+      "check_failed",
+      DERIVED_MESSAGES.replaceSandboxOffCheck,
+      DERIVED_MESSAGES.convertSandboxOffCheck,
+    ],
+  ] as const)(
+    "a replacement refused while the sandbox is off (%s), of a STEP file with a mesh of its own, says it was not saved and is not re-queued",
+    async (reason, sentence, convertSentence) => {
+      // With no picture, the mesh is the file's only render, so only a check
+      // that looks at the mesh finds that its own source has one.
+      env.stub.renders.queue("/v1/stl/png", { kind: "failed", message: "ERROR: no picture" });
+      const { fileId } = await uploadStep(uniqueStep(`own mesh ${reason}`));
+      const before = await settledFile(env, fileId);
+      expect(before, "the file after its first conversion").toMatchObject({
+        meshBlobId: expect.any(String),
+        renderPngBlobId: null,
+        derivedStatus: "ok",
+      });
+
+      env.stub.renders.always("/v1/step/glb", sandboxOff(reason));
+      const { sourceBlobId } = await env.derived.replaceFile(
+        fileId,
+        await writeUpload(env, uniqueStep(`own mesh, replacement ${reason}`)),
+      );
+      await settledJobs(env, fileId);
+      const kept = {
+        blobId: before.blobId,
+        meshBlobId: before.meshBlobId,
+        derivedStatus: "failed",
+        derivedMessage: sentence,
+      };
+      expect(
+        await env.repos.files.get(fileId),
+        "the file after the replacement was refused",
+      ).toMatchObject(kept);
+      expect(await env.repos.blobs.get(sourceBlobId), "the staged source").toBeUndefined();
+
+      // A second file, whose first conversion is refused, is one the requeue
+      // takes, so a run that queues nothing at all does not pass. Its job
+      // ends first: a file with a live job is never queued again.
+      const control = await uploadStep(uniqueStep(`own mesh, control ${reason}`));
+      expect(await settledFile(env, control.fileId), "the control file").toMatchObject({
+        derivedStatus: "failed",
+        derivedMessage: convertSentence,
+      });
+      await settledJobs(env, control.fileId);
+
+      env.stub.renders.reset();
+      expect(
+        await requeueWithSandboxOn(control.fileId),
+        "requeue jobs of the control file",
+      ).toHaveLength(1);
+      expect(
+        await env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId, requeue: true } }),
+        "requeue jobs of the replaced file",
+      ).toEqual([]);
+      expect(
+        await env.repos.files.get(fileId),
+        "the replaced file after the requeue",
+      ).toMatchObject(kept);
+      // The control is the newest file queued, so its jobs are the last to run.
+      await settledJobs(env, control.fileId);
+    },
+  );
 
   test("a preview the sandbox refuses keeps the mesh and says the picture is off", async () => {
     env.stub.renders.always("/v1/stl/png", sandboxOff("old_kernel"));
@@ -776,6 +937,35 @@ describe("after a rejected STEP replacement, a later failure keeps the previous-
     expect((await blobsOf(env, modelId)).map((b) => b.id)).toEqual(blobsBefore);
   });
 
+  test("a refused replacement of a file whose own source was rejected keeps the earlier mesh's sentence and is re-queued", async () => {
+    const { fileId, before, rejectedBlobId } = await rejectedReplacement("sandbox off");
+    env.stub.renders.always("/v1/step/glb", sandboxOff("old_kernel"));
+    await env.derived.replaceFile(
+      fileId,
+      await writeUpload(env, uniqueStep("sandbox off, replacement")),
+    );
+    // Its jobs have ended, so none of them stops the requeue below.
+    await settledJobs(env, fileId);
+    // The mesh shown is an earlier source's, so the file's own source has none.
+    await expectKept(fileId, before, rejectedBlobId, DERIVED_MESSAGES.convertSandboxOffKernel);
+
+    env.stub.renders.reset();
+    const requeued = await requeueWithSandboxOn(fileId);
+    expect(requeued, "requeue jobs of the file").toHaveLength(1);
+    expect(requeued[0]?.data.sourceBlobId).toBe(rejectedBlobId);
+    const after = await settledFile(env, fileId);
+    expect(after).toMatchObject({
+      blobId: rejectedBlobId,
+      meshBlobId: expect.any(String),
+      derivedStatus: "ok",
+      derivedMessage: null,
+    });
+    expect(after.meshBlobId, "the mesh, no longer the earlier source's").not.toBe(
+      before.meshBlobId,
+    );
+    await settledJobs(env, fileId);
+  });
+
   test("a further replacement whose last job died keeps the sentence and the rejected source when the render check settles it", async () => {
     const { fileId, before, rejectedBlobId } = await rejectedReplacement("died");
     await derivedWith({ queue: holdingQueue({ noRetries: true }) }).replaceFile(
@@ -1231,11 +1421,16 @@ describe("a STEP conversion's job expiry", () => {
     });
   }
 
-  /** Takes the file's one held conversion off the queue and runs it as its first attempt. */
+  /**
+   * Takes the file's one held conversion off the queue and runs it, as its
+   * first attempt and with the priority it was sent with unless attempt says
+   * otherwise.
+   */
   async function runHeldConversion(
     fileId: string,
     derived: Derived,
     sentExpiry: number = CONVERT_EXPIRE_SECONDS,
+    attempt: { retryCount?: number; priority?: number } = {},
   ) {
     const held = (await env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId } })).filter(
       (j) => j.state === "created",
@@ -1248,10 +1443,10 @@ describe("a STEP conversion's job expiry", () => {
     expect(job.expireInSeconds, "expiry pg-boss kept for the held job").toBe(sentExpiry);
     await env.boss.cancel(QUEUE.slicer, job.id);
     return derived.runJob(job.data, {
-      retryCount: 0,
+      retryCount: attempt.retryCount ?? 0,
       retryLimit: job.retryLimit,
       expireInSeconds: job.expireInSeconds,
-      priority: job.priority,
+      priority: attempt.priority ?? job.priority,
     });
   }
 
@@ -1342,7 +1537,10 @@ describe("a STEP conversion's job expiry", () => {
     limits = larger;
     env.stub.renders.reset();
     expect(
-      await runHeldConversion(fileId, derived, convertExpireSeconds(defaultTimeouts(5))),
+      await runHeldConversion(fileId, derived, convertExpireSeconds(defaultTimeouts(5)), {
+        retryCount: 1,
+        priority: 7,
+      }),
     ).toEqual({ status: "requeued", reason: "expiry_raised" });
     expect(
       sent.map((s) => [s.kind, s.options.expireInSeconds]),
@@ -1355,6 +1553,12 @@ describe("a STEP conversion's job expiry", () => {
       env.stub.renders.callsTo("/v1/step/glb"),
       "STEP requests the slicer stub saw",
     ).toHaveLength(0);
+    // The retry it had used stays used, and it keeps the priority it ran with.
+    expect(sent[0]?.options.retryLimit, "retries of the first send").toBe(SLICER_RETRY.retryLimit);
+    expect(sent[1]?.options, "options of the second send").toMatchObject({
+      retryLimit: SLICER_RETRY.retryLimit - 1,
+      priority: 7,
+    });
     // Leave no held job behind for the next test.
     for (const job of await env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { fileId } })) {
       if (job.state === "created") await env.boss.cancel(QUEUE.slicer, job.id);

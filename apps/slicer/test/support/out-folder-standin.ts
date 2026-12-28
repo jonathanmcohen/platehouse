@@ -1,7 +1,8 @@
 // A stand-in for src/out-folder.ts on a machine without /proc/self/fd (a
-// Mac), so the slice tests still run there. It has the same signature and
-// reads by path, as the slicer did before it read through one file
-// descriptor: the folder is checked with lstat, then each file is read with
+// Mac), so the slice tests still run there. It takes the folder only: the
+// real module's `stat` option is for the tests of the real module. It reads
+// by path, as the slicer did before it read through one file descriptor: the
+// folder is checked with lstat, then each file is read with
 // readOutputFile. The real module, which a renamed or swapped out/ cannot
 // redirect, is under test on Linux, where CI runs the unit tests.
 import { lstatSync } from "node:fs";

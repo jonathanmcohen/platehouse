@@ -47,7 +47,11 @@ describe("STEP in the image", () => {
       if (!path) throw new Error(`cannot read this ldd line: ${line}`);
       return real(path);
     });
-    expect(linked.length).toBeGreaterThanOrEqual(NODE_LIBS.length - 1);
+    // control: the list was read, since it has the first two of NODE_LIBS,
+    // the loader and libc, which Node always links
+    expect(linked).toEqual(
+      expect.arrayContaining([real(NODE_LIBS[0] as string), real(NODE_LIBS[1] as string)]),
+    );
     const allowed = new Set(NODE_LIBS.map(real));
     expect(linked.filter((path) => !allowed.has(path))).toEqual([]);
     for (const lib of NODE_LIBS) {

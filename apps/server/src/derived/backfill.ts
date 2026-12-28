@@ -6,11 +6,7 @@ import { sql } from "kysely";
 import type { FileKind } from "../db/types.js";
 import { bossDb } from "../jobs/boss.js";
 import { MAINTENANCE_TASKS, QUEUE } from "../jobs/queues.js";
-import {
-  DERIVED_MESSAGES,
-  LEGACY_SANDBOX_OFF_KERNEL,
-  PREVIOUS_RENDERS_SENTENCE,
-} from "./client.js";
+import { sandboxRequeueForms } from "./client.js";
 import { type DerivedContext, describe } from "./context.js";
 import {
   BACKFILL_BATCH,
@@ -235,19 +231,6 @@ export function createBackfill(ctx: DerivedContext, pictures: PictureRecorder, q
     const scad = sandbox.state === "on";
     const step = scad || (sandbox.state === "off" && sandbox.allowUnsandboxed);
     if (!scad && !step) return 0;
-    // The exact forms commitSlicerError stores: the sentence alone, or after
-    // the sentence saying the file still shows renders of an earlier source.
-    // A program's own message, which a file can shape, never matches.
-    const storedForms = (kind: "scad" | "step"): string[] => {
-      const [kernel, check] =
-        kind === "scad"
-          ? [DERIVED_MESSAGES.sandboxOffKernel, DERIVED_MESSAGES.sandboxOffCheck]
-          : [DERIVED_MESSAGES.convertSandboxOffKernel, DERIVED_MESSAGES.convertSandboxOffCheck];
-      const lead = PREVIOUS_RENDERS_SENTENCE[kind];
-      // 0.1.1's kernel sentence, which a server still running during the upgrade can write.
-      const legacy = LEGACY_SANDBOX_OFF_KERNEL[kind];
-      return [kernel, check, legacy, `${lead} ${kernel}`, `${lead} ${check}`, `${lead} ${legacy}`];
-    };
     const wanted: ("scad" | "step")[] = [
       ...(scad ? (["scad"] as const) : []),
       ...(step ? (["step"] as const) : []),
@@ -258,7 +241,8 @@ export function createBackfill(ctx: DerivedContext, pictures: PictureRecorder, q
     });
     if (waiting.length > 0) return 0;
     const kinds = wanted.map(
-      (kind) => sql`(f.kind = ${kind} and f.derived_message in (${sql.join(storedForms(kind))}))`,
+      (kind) =>
+        sql`(f.kind = ${kind} and f.derived_message in (${sql.join(sandboxRequeueForms(kind))}))`,
     );
     const { rows } = await sql<{ id: string; kind: DerivableKind }>`
       select f.id, f.kind
@@ -273,7 +257,9 @@ export function createBackfill(ctx: DerivedContext, pictures: PictureRecorder, q
     let queued = 0;
     for (const f of rows) {
       try {
-        if ((await queueJob(f.id, f.kind, storedForms(f.kind as "scad" | "step"))) !== null) {
+        if (
+          (await queueJob(f.id, f.kind, sandboxRequeueForms(f.kind as "scad" | "step"))) !== null
+        ) {
           queued += 1;
         }
       } catch (error) {

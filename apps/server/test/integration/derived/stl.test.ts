@@ -314,6 +314,39 @@ describe("a replacement that is not saved leaves the picture's status alone (iss
     const blob = (await blobsOf(env, modelId)).find((b) => b.id === png);
     expect(blob?.kind).toBe("render_png");
   });
+
+  // A picture job is not a render, so a refused replacement never asks whether
+  // the file's source has a render of its own (issue #516).
+  test("an STL replacement the sandbox refuses is dropped on its first attempt and changes nothing on the file", async () => {
+    const { modelId, fileId } = await uploadStl(uniqueStl("sandbox off, before"));
+    const before = await settledFile(env, fileId);
+    expect(before).toMatchObject({ previewStatus: "ok", renderPngBlobId: expect.any(String) });
+    const blobsBefore = await blobsOf(env, modelId);
+
+    env.stub.renders.always("/v1/stl/png", sandboxOff("old_kernel"));
+    const { sourceBlobId } = await env.derived.replaceFile(
+      fileId,
+      await writeUpload(env, uniqueStl("sandbox off, replacement")),
+    );
+    const job = (await settledJobs(env, fileId)).find((j) => j.data.sourceBlobId === sourceBlobId);
+    expect(job, "the replacement's job").toMatchObject({
+      state: "completed",
+      retryCount: 0,
+      output: { status: "failed", reason: "sandbox_off" },
+    });
+    expect(await env.repos.files.get(fileId), "the file after the refusal").toMatchObject({
+      blobId: before.blobId,
+      renderPngBlobId: before.renderPngBlobId,
+      previewStatus: "ok",
+      previewMessage: null,
+      previewFailureReason: null,
+      derivedStatus: null,
+      derivedMessage: null,
+    });
+    // The staged source is gone, row and object.
+    expect(await blobsOf(env, modelId)).toEqual(blobsBefore);
+    expect(await keysOf(env, modelId)).toEqual(blobsBefore.map((b) => b.key).sort());
+  });
 });
 
 /**

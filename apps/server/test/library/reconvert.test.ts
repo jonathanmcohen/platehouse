@@ -842,6 +842,37 @@ describe("storeTextReader", () => {
     expect(got).toBe(expected);
   });
 
+  // The store counts a range's body as it is read, so a store that sends the
+  // wrong length fails the stream, not the call that opened it.
+  test.each(["every range", "only the model entry's data, the last range"])(
+    "a range whose body fails as RangeIgnored while it is read stops the run as an outage: %s",
+    async (which) => {
+      const bytes = build3mf({ plates: 1 });
+      const source = { fileId: FILE_A, key: "k", size: bytes.length };
+      const clean = rangeStore(bytes);
+      expect(await storeTextReader(clean.store)(source)).not.toBeNull();
+      const starts = clean.ranges.map(([start]) => start);
+      const last = starts.at(-1);
+      expect(starts.indexOf(last ?? -1)).toBeGreaterThan(0);
+
+      const refused = new StoreError("GetObject", "RangeIgnored");
+      const { store } = rangeStore(bytes);
+      const failing = {
+        getBlobRange: async (key: string, start: number, end: number) => {
+          if (which !== "every range" && start !== last) return store.getBlobRange(key, start, end);
+          return new Readable({
+            read() {
+              this.destroy(refused);
+            },
+          });
+        },
+      };
+      const err = await storeTextReader(failing)(source).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SourceOutage);
+      expect((err as Error).cause).toBe(refused);
+    },
+  );
+
   test("gives each range read the run's signal, and stops when it aborts", async () => {
     const bytes = build3mf({ plates: 1 });
     const seen: Array<AbortSignal | undefined> = [];

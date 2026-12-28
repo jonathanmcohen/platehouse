@@ -4,11 +4,12 @@
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import Fastify from "fastify";
-import { sql } from "kysely";
+import { type Kysely, type KyselyPlugin, sql } from "kysely";
 import type { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { registerOrganiseApi } from "../../../src/app-api/organise.js";
 import { uuidv7 } from "../../../src/db/ids.js";
+import type { DB } from "../../../src/db/types.js";
 import { BOSS_JOB, createBoss } from "../../../src/jobs/boss.js";
 import { ON_DEMAND_TASKS, QUEUE, queueSettings } from "../../../src/jobs/queues.js";
 import { createCollections } from "../../../src/library/collections.js";
@@ -91,12 +92,44 @@ async function databaseCutoff(): Promise<string> {
   return cutoff;
 }
 
-/** The organising routes over this file's database and boss, with the given trash. */
-async function organiseApp(trash: ReturnType<typeof trashFor>) {
-  const app = Fastify({ logger: false });
-  await registerOrganiseApi(app, { db: env.db, trash, boss });
+/**
+ * The organising routes over this file's database (or the one given) and
+ * boss, with the given trash. With logs, the app's warnings and errors are
+ * added to it, one JSON line each.
+ */
+async function organiseApp(
+  trash: ReturnType<typeof trashFor>,
+  { db = env.db, logs }: { db?: Kysely<DB>; logs?: string[] } = {},
+) {
+  const app = Fastify({
+    logger: logs === undefined ? false : { level: "warn", stream: { write: (l) => logs.push(l) } },
+  });
+  await registerOrganiseApi(app, { db, trash, boss });
   await app.ready();
   return app;
+}
+
+/**
+ * A plugin that makes one read of the database's time fail: the which-th
+ * "select now() as now" run through it, counted from 1. Empty trash runs two:
+ * the cutoff check, then the time after its commit.
+ */
+function failingNowRead(which: number): KyselyPlugin {
+  let reads = 0;
+  const failing = new WeakSet<object>();
+  return {
+    transformQuery({ node, queryId }) {
+      if (node.kind === "RawNode" && node.sqlFragments.join("").includes("select now() as now")) {
+        reads += 1;
+        if (reads === which) failing.add(queryId);
+      }
+      return node;
+    },
+    async transformResult({ queryId, result }) {
+      if (failing.has(queryId)) throw new Error("synthetic: the time read failed");
+      return result;
+    },
+  };
 }
 
 /**
@@ -105,16 +138,17 @@ async function organiseApp(trash: ReturnType<typeof trashFor>) {
  * model trashed up to then and queues one empty-trash job. No worker runs in
  * this file, so the job stays 'created'; runJob does its work with the same
  * trash: purgeMarked, which rejects with PurgeIncomplete when a model fails.
+ * db and logs are organiseApp's; the cutoff is always read through env.db.
  */
 async function emptyTrash(
   trash: ReturnType<typeof trashFor>,
-  options: { cutoff?: string } = {},
+  options: { cutoff?: string; db?: Kysely<DB>; logs?: string[] } = {},
 ): Promise<{
   status: number;
-  body: { queued: number; at: string };
+  body: { queued: number; at?: string };
   runJob: () => Promise<{ purged: string[] }>;
 }> {
-  const app = await organiseApp(trash);
+  const app = await organiseApp(trash, options);
   try {
     const cutoff = options.cutoff ?? (await databaseCutoff());
     const res = await app.inject({
@@ -1094,11 +1128,12 @@ describe("Empty trash (POST /app/api/trash/empty)", () => {
 
     expect(result.status).toBe(202);
     expect(result.body.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    const at = Date.parse(result.body.at as string);
     // The database's time after the commit, past the marking's own time.
     const markedAt = await purgeStartedAt(model.id);
     expect(markedAt).toBeInstanceOf(Date);
-    expect(Date.parse(result.body.at)).toBeGreaterThan((markedAt as Date).getTime());
-    expect(Date.parse(result.body.at)).toBeGreaterThan(Date.parse(cutoff));
+    expect(at).toBeGreaterThan((markedAt as Date).getTime());
+    expect(at).toBeGreaterThan(Date.parse(cutoff));
 
     // at is rounded up past its millisecond, so a listing read in that same
     // millisecond is not yet one the page trusts; read one later.
@@ -1109,7 +1144,7 @@ describe("Empty trash (POST /app/api/trash/empty)", () => {
         readAt: string;
         emptying: boolean;
       };
-      expect(Date.parse(listing.readAt)).toBeGreaterThanOrEqual(Date.parse(result.body.at));
+      expect(Date.parse(listing.readAt)).toBeGreaterThanOrEqual(at);
       expect(listing.emptying).toBe(true);
     } finally {
       await app.close();
@@ -1151,5 +1186,45 @@ describe("Empty trash (POST /app/api/trash/empty)", () => {
     expect(await purgeStartedAt(second.model.id)).toBeNull();
     // Unmarked, it can be restored.
     expect(await trash.restoreModel(second.model.id)).toBe(true);
+  });
+
+  // Issue #512: the marks and the job are committed by then, so an error
+  // would say nothing happened when the trash is being emptied.
+  test("a time read that fails after the commit still answers 202 with the count, and the job is queued", async () => {
+    const { model } = await seedStoredModel(env);
+    const trash = trashFor();
+    await trash.trashModel(model.id);
+    await clearCreatedEmptyTrashJobs();
+    const logs: string[] = [];
+
+    const result = await emptyTrash(trash, { db: env.db.withPlugin(failingNowRead(2)), logs });
+    const markedAt = await purgeStartedAt(model.id);
+    const jobs = await createdEmptyTrashJobs();
+    // Before the checks, so a failed one leaves no marked model behind.
+    await result.runJob();
+
+    expect(result.status).toBe(202);
+    // No at: the page is not given a time the server could not read.
+    expect(result.body).toEqual({ queued: 1 });
+    expect(jobs).toBe(1);
+    expect(markedAt).toBeInstanceOf(Date);
+    const said = logs.filter((line) => line.includes("could not be read"));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("synthetic: the time read failed");
+  });
+
+  test("a time read that fails before the commit answers 500, and marks and queues nothing", async () => {
+    const { model } = await seedStoredModel(env);
+    const trash = trashFor();
+    await trash.trashModel(model.id);
+    await clearCreatedEmptyTrashJobs();
+
+    const result = await emptyTrash(trash, { db: env.db.withPlugin(failingNowRead(1)) });
+
+    expect(result.status).toBe(500);
+    expect(await purgeStartedAt(model.id)).toBeNull();
+    expect(await createdEmptyTrashJobs()).toBe(0);
+    // Unmarked, it can be restored.
+    expect(await trash.restoreModel(model.id)).toBe(true);
   });
 });

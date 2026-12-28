@@ -34,9 +34,12 @@
 # when it opens one; when it could not check, it says so in the log and the
 # summary too. Either way it opens nothing for it and goes on. A key may have
 # been removed because it was compromised, so a pull request that moves Node
-# must not be merged until the ring is rotated. The files that hold
-# the pins move together, and nothing else is written: the three
-# Dockerfiles, the slicing gate README's pins table, and
+# must not be merged until the ring is rotated. Once the rotation is merged,
+# close any that is already open, start a new base-images run by hand from main
+# (not Re-run, which uses the old commit and so the old ring), and merge only
+# one opened by that run or a later one.
+# The files that hold the pins move together, and nothing else is written: the
+# three Dockerfiles, the slicing gate README's pins table, and
 # the three files that name the Node release alone (.node-version, the
 # x-node image of e2e/compose.yml and the Node version in README.md), so CI
 # and the docs follow the images in the same pull request. After the rewrite, the
@@ -158,7 +161,7 @@ jobs:
           echo "drift=${drift}" >>"$GITHUB_OUTPUT"
           case "$drift" in
             changed)
-              note="Node's active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated: follow RELEASING.md, \"Node release keys\"."
+              note="Node's active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated. Once the rotation is merged, close any that is already open, start a new base-images run by hand from main (not Re-run, which uses the old ring), and merge only one opened by that run or a later one: follow RELEASING.md, \"Node release keys\"."
               echo "::warning::${note}"
               echo "- ${note}" >>"$GITHUB_STEP_SUMMARY"
               echo "note=${note}" >>"$GITHUB_OUTPUT"

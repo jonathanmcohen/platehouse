@@ -49,11 +49,11 @@ stored error text before showing it.
   - **Off.** with the reason. When the cause is the kernel, Activity says which: the server's
     kernel is older than Linux 6.12; Landlock is turned off in the kernel or the container
     runtime blocks it; or the kernel lacks the 2025 Landlock fix. When the slicer cannot say
-    which, the line says only that the kernel does not offer the sandbox it needs. Otherwise the sandbox check
-    failed. Pictures, OpenSCAD renders, STEP previews and estimates are then off. With
-    `SLICER_ALLOW_UNSANDBOXED=true` on the slicer, a line below the list says that estimates and
-    STEP previews still run, without the sandbox, while pictures and OpenSCAD renders stay off.
-    For a kernel cause, see
+    which, the line says only that the kernel does not offer the sandbox it needs. When the cause is
+    not the kernel, the line says the sandbox check failed. Pictures, OpenSCAD renders, STEP
+    previews and estimates are then off. With `SLICER_ALLOW_UNSANDBOXED=true` on the slicer, a line
+    below the list says that estimates and STEP previews still run, without the sandbox, while
+    pictures and OpenSCAD renders stay off. For a kernel cause, see
     [The sandbox is off on a new kernel](../troubleshooting.md#the-sandbox-is-off-on-a-new-kernel).
 
   The slicer reports itself healthy whether its sandbox is on or off, so this line, not

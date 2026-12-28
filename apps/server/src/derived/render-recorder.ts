@@ -200,6 +200,20 @@ export function createRenderRecorder(ctx: DerivedContext) {
     };
   }
 
+  /**
+   * Whether the file's own source (row.blobId) has a render of its own: a
+   * kept render is attached and none is from an earlier source. Read in trx
+   * with the row locked.
+   */
+  async function currentSourceRendered(
+    trx: Transaction<DB>,
+    row: Pick<ModelFile, "blobId" | DerivedColumn>,
+    jobKind: DerivedKind,
+  ): Promise<boolean> {
+    if (KEPT_ON_FAILURE[renderFileKind(jobKind)].every((c) => row[c] === null)) return false;
+    return !(await rendersPredate(trx, row, jobKind, row.blobId, false));
+  }
+
   /** The file row's source and render columns, locked for the pending write that follows. */
   async function lockedRenders(
     trx: Transaction<DB>,
@@ -269,6 +283,7 @@ export function createRenderRecorder(ctx: DerivedContext) {
   return {
     recorder,
     lockedRenders,
+    currentSourceRendered,
     settledOutcome,
     keepingPrevious,
     previousSentence,

@@ -55,17 +55,13 @@
 //   session and that Origin is PUBLIC_ORIGIN before it runs.
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import type { FileContent, FileHead, RangeNotSatisfiable } from "../api/v1.js";
 import {
-  checkObjectSize,
   type DeliveryDeps,
   fileRouteErrors,
   type LinkFile,
   linkFileName,
-  sendContent,
-  unavailable,
+  serveContent,
 } from "./download.js";
-import { rangePicker } from "./range.js";
 
 // linkFileName lives in api/v1.ts, which reads every file the delivery
 // routes send (issue #164); links still export it.
@@ -238,20 +234,16 @@ export async function registerLinks(
       if (file === undefined) return refuseLink(reply);
       // Only now, the token good and the file live, is the Range read, so a
       // refused link never learns a file's size from a 416.
-      const head = request.method === "HEAD";
-      let content: FileHead | FileContent | RangeNotSatisfiable | undefined;
-      try {
-        content = head
-          ? await deps.files.fileHead(fileId)
-          : await deps.files.openFile(fileId, rangePicker(request.headers, request.method));
-        if (content !== undefined) checkObjectSize(content);
-      } catch (error) {
-        const answered = unavailable(error, request, reply);
-        if (answered !== undefined) return answered;
-        throw error;
-      }
-      if (content === undefined) return refuseLink(reply);
-      return sendContent(reply, content, { attachment: true });
+      return serveContent(
+        request,
+        reply,
+        {
+          head: () => deps.files.fileHead(fileId),
+          open: (pick) => deps.files.openFile(fileId, pick),
+        },
+        { attachment: true },
+        refuseLink,
+      );
     });
   });
 }

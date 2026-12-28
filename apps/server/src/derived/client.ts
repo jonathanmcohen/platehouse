@@ -138,8 +138,9 @@ export const DERIVED_MESSAGES = {
     "STEP previews are off on this server: its kernel does not offer the sandbox they need. Activity says why.",
   convertSandboxOffCheck: "STEP previews are off on this server: its sandbox check failed.",
   /**
-   * A held replacement the slicer refused because its sandbox is off. Not in
-   * the requeue's stored forms: the file keeps its old render, and nothing
+   * A held replacement the slicer refused because its sandbox is off. Not
+   * requeue forms (sandboxRequeueForms): they are stored only when the file's
+   * current source has a render of its own, which the file keeps, and nothing
    * queues the replacement again.
    */
   replaceSandboxOffKernel:
@@ -315,6 +316,25 @@ export function replaceSandboxMessage(reason: SandboxOffBody["reason"]): string 
   return reason === "old_kernel"
     ? DERIVED_MESSAGES.replaceSandboxOffKernel
     : DERIVED_MESSAGES.replaceSandboxOffCheck;
+}
+
+/**
+ * Every derived_message requeueSandboxOff looks for, for this kind: the
+ * sandbox sentence alone, or after the sentence saying the file still shows
+ * renders of an earlier source. A refused replacement of a file whose current
+ * source has a render leaves a replace sentence (replaceSandboxMessage),
+ * which is not one. A program's own message, which a file can shape, never
+ * matches one exactly.
+ */
+export function sandboxRequeueForms(kind: "scad" | "step"): string[] {
+  const [kernel, check] =
+    kind === "scad"
+      ? [DERIVED_MESSAGES.sandboxOffKernel, DERIVED_MESSAGES.sandboxOffCheck]
+      : [DERIVED_MESSAGES.convertSandboxOffKernel, DERIVED_MESSAGES.convertSandboxOffCheck];
+  const lead = PREVIOUS_RENDERS_SENTENCE[kind];
+  // 0.1.1's kernel sentence, which a server still running during the upgrade can write.
+  const legacy = LEGACY_SANDBOX_OFF_KERNEL[kind];
+  return [kernel, check, legacy, `${lead} ${kernel}`, `${lead} ${check}`, `${lead} ${legacy}`];
 }
 
 /**

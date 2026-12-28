@@ -15,6 +15,7 @@ import {
   type Handler,
   s3Error,
   startBlackHole,
+  startCutOffS3,
   startFakeS3,
   startHeldBodyS3,
 } from "./support/fake-s3.js";
@@ -51,6 +52,14 @@ async function text(stream: NodeJS.ReadableStream): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** "closed" once the client gave the held body's connection up, "held" if it has not in 2 s. */
+function released(held: { closed: Promise<void> }): Promise<unknown> {
+  return Promise.race([
+    held.closed.then(() => "closed"),
+    new Promise((resolve) => setTimeout(() => resolve("held"), 2_000)),
+  ]);
+}
+
 describe("getBlobRange", () => {
   it("asks for the bytes from start up to, not including, end, and returns them", async () => {
     const { fake, store } = await fakeAt(() => ({
@@ -75,7 +84,8 @@ describe("getBlobRange", () => {
   });
 
   // An answer that is not the range asked for, from a store that ignored the
-  // Range or sent a malformed Content-Range: that is about the store.
+  // Range, sent a malformed Content-Range, or stopped short although the
+  // object goes on: that is about the store.
   it.each([
     ["a 200 with the whole body and no content-range", 200, undefined],
     ["another start", 206, "bytes 0-4/100"],
@@ -84,6 +94,7 @@ describe("getBlobRange", () => {
     ["an end beyond the one asked for", 206, "bytes 10-99/100"],
     ["a last byte before the first", 206, "bytes 10-5/100"],
     ["a total smaller than the last byte", 206, "bytes 10-14/12"],
+    ["a last byte short of the one asked for", 206, "bytes 10-12/100"],
   ])("refuses %s as RangeIgnored", async (_why, status, contentRange) => {
     const { fake, store } = await fakeAt(() => ({
       status,
@@ -100,13 +111,12 @@ describe("getBlobRange", () => {
     expect(fake.requests).toHaveLength(1);
   });
 
-  // A well-formed answer from the right start that stops short of the end
-  // asked for: S3 cuts a range at the object's last byte, so the object is
+  // A well-formed answer from the right start that stops at the object's last
+  // byte, short of the end asked for: S3 cuts a range there, so the object is
   // shorter than the caller recorded. That is about the one object.
   it.each([
     ["the object ends inside the range", "bytes 10-11/12"],
     ["the object ends at the range's start", "bytes 10-10/11"],
-    ["a last byte short of the one asked for", "bytes 10-12/100"],
   ])("refuses an answer where %s as SizeMismatch", async (_why, contentRange) => {
     const { fake, store } = await fakeAt(() => ({
       status: 206,
@@ -136,11 +146,7 @@ describe("getBlobRange", () => {
     cleanups.push(() => store.destroy());
     const err = await store.getBlobRange(KEY, 10, 15).catch((e: unknown) => e);
     expect((err as StoreError).code).toBe(code);
-    const released = await Promise.race([
-      held.closed.then(() => "closed"),
-      new Promise((resolve) => setTimeout(() => resolve("held"), 2_000)),
-    ]);
-    expect(released).toBe("closed");
+    expect(await released(held)).toBe("closed");
   });
 
   it("is BlobNotFound when the key does not exist", async () => {
@@ -210,5 +216,119 @@ describe("getBlobRange with a signal", () => {
     expect(await text(await store.getBlobRange(KEY, 0, 5, { signal: controller.signal }))).toBe(
       "hello",
     );
+  });
+});
+
+// The Content-Range is only what the store says it sends. The bytes are
+// counted as they are read, so a body that is not the length its header gives
+// is refused as an answer that is not the range is: it is about the store. A
+// connection that drops and a read that is stopped stay what they are.
+describe("getBlobRange's body", () => {
+  function rangeAnswer(contentRange: string, body: string | Buffer) {
+    return fakeAt(() => ({
+      status: 206,
+      headers: { "content-type": "application/octet-stream", "content-range": contentRange },
+      body,
+    }));
+  }
+
+  it("a range whose connection drops partway is StoreUnavailable, never RangeIgnored", async () => {
+    const fake = await startCutOffS3({
+      total: 64 * 1024,
+      sent: 1024,
+      after: "reset",
+      status: 206,
+      headers: { "content-range": "bytes 0-65535/100000" },
+    });
+    cleanups.push(() => fake.close());
+    const store = createBlobStore(settings(fake.endpoint), { maxAttempts: 1 });
+    cleanups.push(() => store.destroy());
+    const stream = await store.getBlobRange(KEY, 0, 65536);
+    const err = await text(stream).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StoreUnavailable);
+  });
+
+  it("an abort partway through the body is an AbortError, and frees the connection", async () => {
+    const held = await startHeldBodyS3({
+      status: 206,
+      headers: { "content-range": "bytes 0-65535/100000" },
+      total: 65536,
+      sent: 1024,
+    });
+    cleanups.push(() => held.close());
+    const store = createBlobStore(settings(held.endpoint), {
+      maxAttempts: 1,
+      socketTimeoutMs: 60_000,
+    });
+    cleanups.push(() => store.destroy());
+    const controller = new AbortController();
+    const stream = await store.getBlobRange(KEY, 0, 65536, { signal: controller.signal });
+    const chunks = stream[Symbol.asyncIterator]();
+    expect((await chunks.next()).done).toBe(false);
+    controller.abort();
+    const err = await chunks.next().catch((e: unknown) => e);
+    expect((err as Error).name).toBe("AbortError");
+    expect(err).not.toBeInstanceOf(StoreError);
+    expect(await released(held)).toBe("closed");
+  });
+
+  it("a body of exactly the range still reads whole, with objectSize", async () => {
+    const { store } = await rangeAnswer("bytes 10-14/100", "hello");
+    const stream = await store.getBlobRange(KEY, 10, 15);
+    expect(objectSize(stream)).toBe(100);
+    expect(await text(stream)).toBe("hello");
+  });
+
+  it("refuses a body longer than its Content-Range as RangeIgnored while it is read", async () => {
+    const { store } = await rangeAnswer("bytes 10-14/100", "hello world");
+    const stream = await store.getBlobRange(KEY, 10, 15);
+    const err = await text(stream).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StoreError);
+    expect((err as StoreError).code).toBe("RangeIgnored");
+    expect((err as StoreError).operation).toBe("GetObject");
+  });
+
+  it("refuses a body shorter than its Content-Range as RangeIgnored", async () => {
+    const { store } = await rangeAnswer("bytes 10-14/100", "hel");
+    const stream = await store.getBlobRange(KEY, 10, 15);
+    const err = await text(stream).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StoreError);
+    expect((err as StoreError).code).toBe("RangeIgnored");
+    expect((err as StoreError).operation).toBe("GetObject");
+  });
+
+  it("passes no byte past the range to the reader", async () => {
+    const { store } = await rangeAnswer("bytes 0-4/100000", Buffer.alloc(64 * 1024, 0x61));
+    const stream = await store.getBlobRange(KEY, 0, 5);
+    let got = 0;
+    let err: unknown;
+    try {
+      for await (const chunk of stream) got += (chunk as Buffer).length;
+    } catch (e) {
+      err = e;
+    }
+    expect(got).toBeLessThanOrEqual(5);
+    expect(err).toBeInstanceOf(StoreError);
+    expect((err as StoreError).code).toBe("RangeIgnored");
+  });
+
+  it("a body longer than its range frees the connection once refused", async () => {
+    const held = await startHeldBodyS3({
+      status: 206,
+      headers: { "content-range": "bytes 0-4/100000" },
+      total: 65536,
+      sent: 1024,
+    });
+    cleanups.push(() => held.close());
+    const store = createBlobStore(settings(held.endpoint), {
+      maxAttempts: 1,
+      socketTimeoutMs: 60_000,
+    });
+    cleanups.push(() => store.destroy());
+    const stream = await store.getBlobRange(KEY, 0, 5);
+    const err = await text(stream).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StoreError);
+    expect((err as StoreError).code).toBe("RangeIgnored");
+    expect(await released(held)).toBe("closed");
   });
 });

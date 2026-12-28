@@ -9,6 +9,7 @@
 // shell opening a TCP connection through bash's /dev/tcp. The sandbox's
 // --rox rules no longer let OpenSCAD start a shell at all, so the network
 // case runs bash under the server's rules with bash itself let in by hand.
+import { spawnSync } from "node:child_process";
 import { slicerContract } from "@platehouse/slicer-contract";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { landrunArgs, sandboxRules } from "../../src/sandbox.js";
@@ -71,6 +72,30 @@ function landrunInContainer(command: string[], extraRox: string[] = []) {
   return slicer.exec(["/usr/local/bin/landrun", ...args]);
 }
 
+/**
+ * The fields of a process's stat line in the container after its name: the
+ * state, then the parent. They are read after the last ")", since the name may
+ * hold anything. [""] when the process is gone.
+ */
+function statOf(pid: string): string[] {
+  return slicer
+    .exec(["sh", "-c", `cat /proc/${pid}/stat 2>/dev/null`])
+    .stdout.trim()
+    .replace(/^.*\) /s, "")
+    .split(" ");
+}
+
+/** Whether a process is running: a missing one, Z (zombie) or X (dead) is gone. */
+function present(pid: string): boolean {
+  const state = statOf(pid)[0];
+  return state !== "" && state !== "Z" && state !== "X";
+}
+
+/** The slicer's log line for a clean-up after a job that killed `pid`. */
+function leftBehindLine(pid: string): RegExp {
+  return new RegExp(`left behind by the job: [0-9, ]*\\b${pid}\\b`);
+}
+
 describe("OpenSCAD in the image", () => {
   test("a cube renders to STL", async () => {
     const res = await post("/v1/scad/stl", "cube([10, 10, 10]);\n");
@@ -119,47 +144,57 @@ describe("OpenSCAD in the image", () => {
     expect(body.message).toMatch(/parser error|syntax error/i);
   });
 
-  // [label, .scad source, OpenSCAD's refusal, the path it names]
-  const OUTSIDE: [string, string, string, string][] = [
-    ["the image's sandbox probe", `import("${PROBE}");`, SELF_TEST_REFUSALS.import, PROBE],
+  // [label, .scad source, the phrase in OpenSCAD's refusal, the path it names, the full refusal]
+  const OUTSIDE: [string, string, string, string, string][] = [
+    [
+      "the image's sandbox probe",
+      `import("${PROBE}");`,
+      SELF_TEST_REFUSALS.import,
+      PROBE,
+      `Can't open import file '${PROBE}'`,
+    ],
     [
       "a file in a sibling folder under /work",
       `import("${SIBLING}/model.stl");`,
       SELF_TEST_REFUSALS.import,
       `${SIBLING}/model.stl`,
+      `Can't open import file '${SIBLING}/model.stl'`,
     ],
     [
       "/etc/passwd, through a link named .stl",
       `import("${SIBLING}/passwd.stl");`,
       SELF_TEST_REFUSALS.import,
       `${SIBLING}/passwd.stl`,
+      `Can't open import file '${SIBLING}/passwd.stl'`,
     ],
     [
       "/proc/self/environ, by an include",
       `include <${PROC_ENVIRON}>`,
       SELF_TEST_REFUSALS.include,
       PROC_ENVIRON,
+      `Can't open include file '${PROC_ENVIRON}'`,
     ],
     [
       "/proc/self/environ, by surface()",
       `surface(file = "${PROC_ENVIRON}");`,
       SELF_TEST_REFUSALS.surface,
       PROC_ENVIRON,
+      `The file '${PROC_ENVIRON}' couldn't be opened`,
     ],
   ];
 
   test.each(OUTSIDE)(
     "scad read of %s, outside its own job folder, fails",
-    async (_label, source, phrase, path) => {
+    async (_label, source, _phrase, _path, refusal) => {
       const res = await post("/v1/scad/stl", `${source}\n`);
       expect(res.status).toBe(422);
       const body = slicerContract.renderError.parse(await res.json());
       // OpenSCAD ran and could not open the file, which a landrun start-up
       // failure or a parse error would not say: one of its lines (the
-      // message joins them with " / ") has the refusal and the quoted path.
+      // message joins them with " / ") has the exact refusal, path included.
       const lines = body.message.split(" / ");
       expect(
-        lines.some((l) => l.includes(phrase) && l.includes(`'${path}'`)),
+        lines.some((l) => l.includes(refusal)),
         body.message,
       ).toBe(true);
     },
@@ -269,15 +304,15 @@ describe("OpenSCAD in the image", () => {
 
     const res = await post("/v1/scad/stl", "cube([1, 1, 1]);\n");
     expect(await statusOf(res)).toBe("200");
-    let left = ppidOf();
-    for (let i = 0; i < 50 && left !== ""; i++) {
+    // The kill comes before the log line, so the wait is for both.
+    const reaped = () => ppidOf() === "" && leftBehindLine(pid).test(slicer.logs());
+    for (let i = 0; i < 50 && !reaped(); i++) {
       await new Promise((r) => setTimeout(r, 100));
-      left = ppidOf();
     }
-    expect(left, `process ${pid} is still there`).toBe("");
+    expect(ppidOf(), `process ${pid} is still there`).toBe("");
     // Other orphans may go with it, such as the listener the /dev/tcp test
     // above left running through docker exec.
-    expect(slicer.logs()).toMatch(new RegExp(`left behind by the job: [0-9, ]*\\b${pid}\\b`));
+    expect(slicer.logs()).toMatch(leftBehindLine(pid));
   });
 
   test("a re-parented process and its child are both gone after the next job", async () => {
@@ -290,18 +325,6 @@ describe("OpenSCAD in the image", () => {
     const pids = started.stdout.trim().split("\n");
     expect(pids, started.stderr).toHaveLength(2);
     for (const pid of pids) expect(pid).toMatch(/^\d+$/);
-    // The state is read after the last ")" of the stat line; a missing file,
-    // Z (zombie) or X (dead) is gone. The parent is the field after the state.
-    const statOf = (pid: string) =>
-      slicer
-        .exec(["sh", "-c", `cat /proc/${pid}/stat 2>/dev/null`])
-        .stdout.trim()
-        .replace(/^.*\) /s, "")
-        .split(" ");
-    const present = (pid: string) => {
-      const state = statOf(pid)[0];
-      return state !== "" && state !== "Z" && state !== "X";
-    };
     // control: both are running before the job, and the setsid'd shell that
     // parents them has tini (PID 1) as its own parent
     for (const pid of pids) {
@@ -315,10 +338,87 @@ describe("OpenSCAD in the image", () => {
 
     const res = await post("/v1/scad/stl", "cube([1, 1, 1]);\n");
     expect(await statusOf(res)).toBe("200");
-    for (let i = 0; i < 50 && pids.some(present); i++) {
+    // The kill comes before the log line, so the wait is for both.
+    const reaped = () => {
+      if (pids.some(present)) return false;
+      const logs = slicer.logs();
+      return pids.every((pid) => leftBehindLine(pid).test(logs));
+    };
+    for (let i = 0; i < 50 && !reaped(); i++) {
       await new Promise((r) => setTimeout(r, 100));
     }
     for (const pid of pids) expect(present(pid), `process ${pid} is still there`).toBe(false);
+    // The slicer is still up, so they are gone because its clean-up killed
+    // them, not because the container stopped.
+    expect(slicer.exec(["true"]).code).toBe(0);
+    const logs = slicer.logs();
+    for (const pid of pids) expect(logs).toMatch(leftBehindLine(pid));
+  });
+
+  // The clean-up spares whatever docker exec started, the health check
+  // included: a process whose parent is 0, and everything below it. The
+  // witness is a re-parented process as in the tests above; its end shows
+  // that a clean-up ran and passed the docker exec tree by.
+  test("a process tree started by docker exec, with parent 0, is left alone by the reap", async () => {
+    try {
+      const detached = spawnSync(
+        "docker",
+        [
+          "exec",
+          "-d",
+          slicer.id,
+          "sh",
+          "-c",
+          "sleep 600 & echo $! > /work/sub.pid; echo $$ > /work/sub-shell.pid; wait",
+        ],
+        { encoding: "utf8" },
+      );
+      expect(detached.status, detached.stderr).toBe(0);
+      const tree = slicer.exec([
+        "sh",
+        "-c",
+        `for i in $(seq 50); do [ -s /work/sub.pid ] && [ -s /work/sub-shell.pid ] && break; sleep 0.1; done
+         cat /work/sub-shell.pid /work/sub.pid`,
+      ]);
+      expect(tree.stdout, tree.stderr).toMatch(/^\d+\n\d+\n$/);
+      const [shell, sleeper] = tree.stdout.trim().split("\n") as [string, string];
+      const started = slicer.exec([
+        "sh",
+        "-c",
+        `setsid sh -c 'echo $$ > /work/witness.pid; exec sleep 600' </dev/null >/dev/null 2>&1 &
+         for i in $(seq 50); do [ -s /work/witness.pid ] && break; sleep 0.1; done; cat /work/witness.pid`,
+      ]);
+      const witness = started.stdout.trim();
+      expect(witness, started.stderr).toMatch(/^\d+$/);
+      // controls: the shell's parent is outside the container, the sleep is
+      // the shell's child, and the witness's parent is tini
+      expect(statOf(shell)[1], "parent of the docker exec shell").toBe("0");
+      expect(statOf(sleeper)[1], "parent of the shell's sleep").toBe(shell);
+      expect(statOf(witness)[1], "parent of the witness").toBe("1");
+
+      const res = await post("/v1/scad/stl", "cube([1, 1, 1]);\n");
+      expect(await statusOf(res)).toBe("200");
+      // The line is logged after the clean-up's last pass, so once it is
+      // there nothing more will be killed.
+      const reaped = () => !present(witness) && leftBehindLine(witness).test(slicer.logs());
+      for (let i = 0; i < 50 && !reaped(); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(present(witness), `the witness ${witness} is still there`).toBe(false);
+      const logs = slicer.logs();
+      expect(logs).toMatch(leftBehindLine(witness));
+      expect(present(shell), `the docker exec shell ${shell} is gone`).toBe(true);
+      expect(present(sleeper), `the shell's sleep ${sleeper} is gone`).toBe(true);
+      expect(logs).not.toMatch(leftBehindLine(shell));
+      expect(logs).not.toMatch(leftBehindLine(sleeper));
+    } finally {
+      // By the pid files, so a failure before they are read leaves nothing running.
+      slicer.exec([
+        "sh",
+        "-c",
+        "kill $(cat /work/sub-shell.pid /work/sub.pid /work/witness.pid 2>/dev/null) 2>/dev/null; true",
+      ]);
+    }
   });
 
   // Issue #153 item 5: the image's build strips every setuid and setgid bit
@@ -352,8 +452,9 @@ describe("OpenSCAD in the image", () => {
   // Issue #480: every sandboxed program starts as "choom -n 1000 -- prlimit
   // ...", so when the container runs out of memory the kernel stops the
   // render before the slicer. The render is started and not awaited; one
-  // shell inside the container looks for an openscad process, so no time is
-  // lost between docker execs, and prints its OOM score and the server's.
+  // shell inside the container looks for a process running a program under
+  // /opt/openscad/, so no time is lost between docker execs, and prints its
+  // OOM score and the server's.
   test("during a render, OpenSCAD's OOM score is 1000 and the server's is 0", async () => {
     // Sixty-four million loop steps keep OpenSCAD's interpreter busy for
     // several seconds, with no large model and almost no memory.
@@ -366,8 +467,11 @@ describe("OpenSCAD in the image", () => {
         for d in /proc/[0-9]*; do
           c=$(cat "$d/comm" 2>/dev/null) || continue
           grep -qx "$c" /work/oom-seen.txt || echo "$c" >> /work/oom-seen.txt
-          # The AppImage's launcher runs OpenSCAD under the name AppRun.
-          case "$c" in openscad|AppRun) ;; *) continue ;; esac
+          # By the program file, not the name or the command line: choom and
+          # prlimit carry OpenSCAD's command line and also score 1000.
+          e=$(readlink "$d/exe" 2>/dev/null) || continue
+          grep -qxF "$e" /work/oom-seen.txt || echo "$e" >> /work/oom-seen.txt
+          case "$e" in /opt/openscad/*) ;; *) continue ;; esac
           score=$(cat "$d/oom_score_adj" 2>/dev/null) || continue
           for n in /proc/[0-9]*; do
             # Node names its main thread "node-MainThread" in comm.
@@ -379,7 +483,7 @@ describe("OpenSCAD in the image", () => {
         done
         sleep 0.05
       done
-      echo "no openscad process seen; names seen: $(tr '\\n' ' ' < /work/oom-seen.txt)"
+      echo "no openscad process seen; names and programs seen: $(tr '\\n' ' ' < /work/oom-seen.txt)"
       exit 1`;
     // slicer.exec blocks this process, so let the request go out first; the
     // server renders while the shell below looks.

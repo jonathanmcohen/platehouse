@@ -156,6 +156,11 @@ let lastStream: Readable | undefined;
 let storeFails: Error | undefined;
 /** While set, every database read fails this way. */
 let dbFails: Error | undefined;
+/**
+ * Files that go between a link's live check and the read: linkFile still
+ * finds them, fileHead and openFile do not.
+ */
+const vanishing = new Set<string>();
 /** The stream the STREAMED file and blob hand out; the test writes into it. */
 let gate: PassThrough | undefined;
 /**
@@ -224,6 +229,7 @@ const deliveryFiles: DeliveryDeps["files"] = {
   async fileHead(id) {
     lookups.fileHead += 1;
     if (dbFails) throw dbFails;
+    if (vanishing.has(id)) return undefined;
     const item = files.get(id);
     if (item === undefined) return undefined;
     if (storeFails) throw storeFails;
@@ -232,6 +238,7 @@ const deliveryFiles: DeliveryDeps["files"] = {
   async openFile(id, pickRange?: PickRange) {
     lookups.openFile += 1;
     if (dbFails) throw dbFails;
+    if (vanishing.has(id)) return undefined;
     if (id === STREAMED && (gate || streamed)) {
       return readStored(stubStore("streamed"), id, STREAMED_FILE, pickRange);
     }
@@ -328,6 +335,7 @@ afterAll(async () => {
 afterEach(() => {
   storeFails = undefined;
   dbFails = undefined;
+  vanishing.clear();
   gate = undefined;
   streamed = undefined;
   storedSize = undefined;
@@ -916,11 +924,51 @@ describe("GET /s/<token>/<name>", () => {
     const link = await linkFor(id);
     files.delete(id);
     const looked = { ...lookups };
-    const res = await app.inject({ method: "GET", url: pathOf(link.url) });
-    expect(res.statusCode).toBe(403);
-    expect(res.body).toBe("");
+    const requests: Array<["GET" | "HEAD", Record<string, string>]> = [
+      ["GET", {}],
+      ["HEAD", {}],
+      ["GET", { range: "bytes=0-9" }],
+      ["GET", { range: "bytes=99999-" }],
+    ];
+    for (const [method, headers] of requests) {
+      const what = `${method} ${headers.range ?? "with no Range"}`;
+      const res = await app.inject({ method, url: pathOf(link.url), headers });
+      expect(res.statusCode, what).toBe(403);
+      expect(res.body, what).toBe("");
+      expect(res.headers["content-range"], what).toBeUndefined();
+      expect(res.headers["cache-control"], what).toBe("no-store");
+    }
     // A valid MAC reaches the file lookup, and nothing past it.
-    expect({ ...lookups }).toEqual({ ...looked, linkFile: looked.linkFile + 1 });
+    expect({ ...lookups }).toEqual({ ...looked, linkFile: looked.linkFile + requests.length });
+  });
+
+  test("a link whose file goes between the live check and the read is 403 and empty, for GET and HEAD", async () => {
+    const link = await linkFor(FILE_A);
+    vanishing.add(FILE_A);
+    const before = opened;
+    const looked = { ...lookups };
+    for (const method of ["GET", "HEAD"] as const) {
+      const res = await app.inject({ method, url: pathOf(link.url) });
+      expect(res.statusCode, method).toBe(403);
+      expect(res.body, method).toBe("");
+      expect(res.headers["cache-control"], method).toBe("no-store");
+      expect(res.headers["content-type"], method).toBeUndefined();
+    }
+    // Both passed the live check and were refused by the read itself.
+    expect({ ...lookups }).toEqual({
+      linkFile: looked.linkFile + 2,
+      openFile: looked.openFile + 1,
+      fileHead: looked.fileHead + 1,
+    });
+    expect(opened).toBe(before);
+    // The download of the same file says it is not there: 404, with JSON.
+    const download = await app.inject({
+      method: "GET",
+      url: `/files/${FILE_A}/download`,
+      cookies: { [SESSION_COOKIE]: sessionCookie },
+    });
+    expect(download.statusCode).toBe(404);
+    expect(download.json()).toEqual({ error: "not_found" });
   });
 
   test("with the store down it is 503 with the plain message, never a store detail", async () => {
@@ -1461,6 +1509,7 @@ describe("Range", () => {
         expect(bad.statusCode, range).toBe(403);
         expect(bad.body, range).toBe("");
         expect(bad.headers["content-range"], range).toBeUndefined();
+        expect(bad.headers["cache-control"], range).toBe("no-store");
       }
       t.clock.advance(LINK_LIFETIME_SECONDS * 1000 + 1000);
       for (const range of ["bytes=0-9", "bytes=99999-"]) {
@@ -1468,6 +1517,7 @@ describe("Range", () => {
         expect(expired.statusCode, range).toBe(403);
         expect(expired.body, range).toBe("");
         expect(expired.headers["content-range"], range).toBeUndefined();
+        expect(expired.headers["cache-control"], range).toBe("no-store");
       }
     } finally {
       t.clock.now = start;
