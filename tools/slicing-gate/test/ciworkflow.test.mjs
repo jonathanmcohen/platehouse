@@ -3031,26 +3031,35 @@ const RC_SLICER = "ghcr.io/jonathanmcohen/platehouse-slicer";
 // release would start them too. Each job that holds a write permission goes on
 // only for a run by hand, or for a run of the real release.yml or
 // slicer-image.yml in this repository, started by a push, by hand or by the
-// schedule. A re-run keeps its event, so it passes as well.
+// schedule. A re-run keeps its event, so it passes as well. release-notes'
+// writer also waits for the notes its read-only job, gated the same, hands on.
 const FORK_GATE =
   "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('[\"push\",\"workflow_dispatch\",\"schedule\"]'), github.event.workflow_run.event) && contains(fromJSON('[\".github/workflows/release.yml\",\".github/workflows/slicer-image.yml\"]'), github.event.workflow_run.path))";
 // The ids of a workflow's jobs.
 const jobIds = (t) => [...t.slice(t.indexOf("\njobs:\n")).matchAll(/\n {2}([\w-]+):\n/g)].map((m) => m[1]);
 
-for (const [name, file] of [
-  ["rc-tag", join(ROOT, ".github", "workflows", "rc-tag.yml")],
-  ["release-notes", join(ROOT, ".github", "workflows", "release-notes.yml")],
-]) {
-  test(`${name}: every job with a write permission runs only for a run by hand or a run of this repository's own release workflows`, () => {
-    const t = readFileSync(file, "utf8");
-    const writers = jobIds(t).filter((id) => /\n {4}permissions:\n(?: {6}\S.*\n)*? {6}[\w-]+: write\n/.test(jobBlock(t, id)));
-    assert.ok(writers.length > 0, "a job holds a write permission");
-    for (const id of writers) {
-      const job = jobBlock(t, id);
-      assert.ok(job.includes(`\n    if: ${FORK_GATE}\n`), `${id} carries the gate\n${job}`);
-    }
-  });
-}
+// The ids of the jobs that hold a write permission.
+const writerJobs = (t) => jobIds(t).filter((id) => /\n {4}permissions:\n(?: {6}\S.*\n)*? {6}[\w-]+: write\n/.test(jobBlock(t, id)));
+
+test("rc-tag: every job with a write permission runs only for a run by hand or a run of this repository's own release workflows", () => {
+  const t = rcText();
+  const writers = writerJobs(t);
+  assert.ok(writers.length > 0, "a job holds a write permission");
+  for (const id of writers) {
+    const job = jobBlock(t, id);
+    assert.ok(job.includes(`\n    if: ${FORK_GATE}\n`), `${id} carries the gate\n${job}`);
+  }
+});
+
+test("release-notes: every job with a write permission runs only for a run by hand or a run of this repository's own release workflows", () => {
+  const t = notesText();
+  assert.deepEqual(writerJobs(t), ["draft"]);
+  const draft = jobBlock(t, "draft");
+  assert.ok(draft.includes(`\n    needs: notes\n    if: \${{ (${FORK_GATE}) && needs.notes.outputs.go == 'true' }}\n`), `draft carries the gate\n${draft}`);
+  // The job it waits for holds no write permission, but carries the gate too.
+  const notes = jobBlock(t, "notes");
+  assert.ok(notes.includes(`\n    if: ${FORK_GATE}\n`), `notes carries the gate\n${notes}`);
+});
 
 test("rc-tag: runs after every release or slicer-image run and by hand, one run at a time, never cancelled", () => {
   const t = rcText();
@@ -3360,8 +3369,10 @@ test("rc-tag point: a failure moving the app's rc, the first write, leaves the s
 });
 
 // release-notes.yml (#496): once both images of a plain vX.Y.Z tag are out, a
-// draft GitHub Release. Its steps run in bash in a scratch directory holding
-// copies of the scripts and the template, with gh and docker stubbed.
+// draft GitHub Release. The notes job, with a read token, writes the notes; the
+// draft job, which alone can write, runs only gh (#507). Their steps run in bash
+// in a scratch directory holding copies of the scripts and the template, with gh
+// and docker stubbed.
 const RELEASE_NOTES = join(ROOT, ".github", "workflows", "release-notes.yml");
 const notesText = () => readFileSync(RELEASE_NOTES, "utf8");
 const runNotesStep = (job, step, opts) => runWorkflowStep(RELEASE_NOTES, job, step, opts);
@@ -3399,15 +3410,92 @@ test("release-notes: runs after release and slicer-image and by hand, one tag at
   assert.deepEqual(workflowEnv(t), { APP_IMAGE: NOTES_APP, SLICER_IMAGE: NOTES_SLICER });
   assert.match(t, /\ndefaults:\n {2}run:\n {4}shell: bash\n/);
   const jobs = [...t.slice(t.indexOf("\njobs:\n")).matchAll(/\n {2}([\w-]+):\n/g)].map((m) => m[1]);
-  assert.deepEqual(jobs, ["draft"]);
-  const job = jobBlock(t, "draft");
-  assert.match(job, /\n {4}name: Open a draft Release once both images are out\n/);
-  assert.match(job, /\n {4}runs-on: ubuntu-24\.04\n/);
-  assert.match(job, /\n {4}timeout-minutes: 15\n/);
-  assert.match(job, /\n {4}permissions:\n {6}contents: write\n {6}packages: read\n(?! {6}\S)/);
+  assert.deepEqual(jobs, ["notes", "draft"]);
+  const notes = jobBlock(t, "notes");
+  assert.match(notes, /\n {4}name: Write the draft Release's notes once both images are out\n/);
+  assert.match(notes, /\n {4}runs-on: ubuntu-24\.04\n/);
+  assert.match(notes, /\n {4}timeout-minutes: 15\n/);
+  assert.match(notes, /\n {4}permissions:\n {6}contents: read\n {6}packages: read\n(?! {6}\S)/);
+  assert.ok(
+    notes.includes(
+      [
+        "",
+        "    outputs:",
+        "      go: ${{ steps.notes.outputs.go }}",
+        "      tag: ${{ steps.tag.outputs.tag }}",
+        "      version: ${{ steps.tag.outputs.version }}",
+        "      app_digest: ${{ steps.images.outputs.app_digest }}",
+        "      slicer_digest: ${{ steps.images.outputs.slicer_digest }}",
+        "      notes: ${{ steps.notes.outputs.notes }}",
+        "      highest: ${{ steps.notes.outputs.highest }}",
+        "    steps:",
+        "",
+      ].join("\n"),
+    ),
+    notes,
+  );
+  const draft = jobBlock(t, "draft");
+  assert.match(draft, /\n {4}name: Open the draft Release\n/);
+  assert.match(draft, /\n {4}runs-on: ubuntu-24\.04\n/);
+  assert.match(draft, /\n {4}timeout-minutes: 5\n/);
+  assert.match(draft, /\n {4}permissions:\n {6}contents: write\n(?! {6}\S)/);
   for (const s of t.matchAll(/secrets\.(\w+)/g)) assert.equal(s[1], "GITHUB_TOKEN", "no secret but the job token");
-  assert.doesNotMatch(stepBlock(job, "Check out"), /\n {10}ref:/, "checks out main, never another commit");
+  assert.doesNotMatch(stepBlock(notes, "Check out"), /\n {10}ref:/, "checks out main, never another commit");
   assert.doesNotMatch(t, /[^\x00-\x7F]/, "ASCII only");
+  assert.match(t, /publish-check/, "the header says what is enforced before publishing");
+});
+
+// The draft job alone can write, so it runs nothing from the repository and no
+// action, and what the notes job hands on reaches its scripts only through env.
+test("release-notes: the draft job runs only gh, with values from env", () => {
+  const job = jobBlock(notesText(), "draft");
+  assert.doesNotMatch(job, /\n {8}uses:/);
+  assert.doesNotMatch(job, /\n {6}- uses:/);
+  assert.doesNotMatch(job, /actions\/checkout/);
+  assert.doesNotMatch(job, /secrets\./);
+  assert.deepEqual(stepIds(job), ["exists", "draft"]);
+  const names = ["Is there a Release for the tag already", "Open the draft"];
+  assert.deepEqual(jobSteps(job).map((s) => s.match(/^ {6}- name: (.+)\n/)?.[1]), names);
+  for (const name of names) assert.doesNotMatch(stepScript(job, name), /(?<![\w./-])(?:node|docker|git)\s/, name);
+  const [exists, open] = names.map((name) => stepBlock(job, name));
+  assert.ok(
+    exists.includes(
+      [
+        "",
+        "        env:",
+        "          TAG: ${{ needs.notes.outputs.tag }}",
+        "          GH_TOKEN: ${{ github.token }}",
+        "          REPO: ${{ github.repository }}",
+        "        run: |",
+        "",
+      ].join("\n"),
+    ),
+    exists,
+  );
+  assert.ok(open.includes("\n        if: ${{ steps.exists.outputs.go == 'true' }}\n"), open);
+  assert.ok(
+    open.includes(
+      [
+        "",
+        "        env:",
+        "          TAG: ${{ needs.notes.outputs.tag }}",
+        "          VERSION: ${{ needs.notes.outputs.version }}",
+        "          NOTES: ${{ needs.notes.outputs.notes }}",
+        "          APP_DIGEST: ${{ needs.notes.outputs.app_digest }}",
+        "          SLICER_DIGEST: ${{ needs.notes.outputs.slicer_digest }}",
+        "          HIGHEST: ${{ needs.notes.outputs.highest }}",
+        "          GH_TOKEN: ${{ github.token }}",
+        "          REPO: ${{ github.repository }}",
+        "        run: |",
+        "",
+      ].join("\n"),
+    ),
+    open,
+  );
+});
+
+test("release-notes: the notes job never creates or changes a Release", () => {
+  assert.doesNotMatch(jobBlock(notesText(), "notes"), /gh release/);
 });
 
 test("release-notes: every action is pinned to the exact tag rc-tag.yml uses", () => {
@@ -3423,60 +3511,63 @@ test("release-notes: every action is pinned to the exact tag rc-tag.yml uses", (
   const rc = pins(rcText());
   assert.deepEqual(Object.keys(ours).sort(), ["actions/checkout", "actions/setup-node", "docker/login-action", "docker/setup-buildx-action"]);
   for (const [name, tags] of Object.entries(ours)) assert.deepEqual([...tags], [...rc[name]], name);
-  const job = jobBlock(notesText(), "draft");
+  const job = jobBlock(notesText(), "notes");
   assert.deepEqual(stepInputs(stepBlock(job, "Check out")).inputs, { "persist-credentials": "false", "sparse-checkout": ".github" });
   assert.equal(stepInputs(stepBlock(job, "Set up Node")).inputs["node-version-file"], ".node-version");
   assert.deepEqual(stepInputs(stepBlock(job, "Log in to GHCR")), stepInputs(stepBlock(jobBlock(rcText(), "rc"), "Log in to GHCR")));
 });
 
 test("release-notes: no run block or one-line run expands an expression", () => {
-  const steps = jobSteps(jobBlock(notesText(), "draft")).filter((s) => /\n {8}run: /.test(s));
-  assert.equal(steps.length, 4, "four steps run a script");
-  for (const step of steps) {
-    const script = step.slice(step.search(/\n {8}run: /));
-    assert.doesNotMatch(script, /\$\{\{/, step.split("\n")[0]);
+  for (const [id, count] of [["notes", 4], ["draft", 2]]) {
+    const steps = jobSteps(jobBlock(notesText(), id)).filter((s) => /\n {8}run: /.test(s));
+    assert.equal(steps.length, count, `${id}: ${count} steps run a script`);
+    for (const step of steps) {
+      const script = step.slice(step.search(/\n {8}run: /));
+      assert.doesNotMatch(script, /\$\{\{/, step.split("\n")[0]);
+    }
   }
 });
 
 // Which tag comes before anything that needs the registry, so a run that stops
-// there sets up no builder and logs in nowhere. The draft is written only when
+// there sets up no builder and logs in nowhere. The notes are written only when
 // both images are out.
-test("release-notes: Which tag runs before Buildx and the GHCR login, which run only for a release tag; the draft only when both images are out", () => {
-  const job = jobBlock(notesText(), "draft");
+test("release-notes: Which tag runs before Buildx and the GHCR login, which run only for a release tag; the notes only when both images are out", () => {
+  const job = jobBlock(notesText(), "notes");
   assert.deepEqual(
     jobSteps(job).map((s) => s.match(/^ {6}- name: (.+)\n/)?.[1]),
-    ["Run only from main", "Check out", "Set up Node", "Which tag", "Set up Buildx", "Log in to GHCR", "Are both images out", "Write the draft"],
+    ["Run only from main", "Check out", "Set up Node", "Which tag", "Set up Buildx", "Log in to GHCR", "Are both images out", "Write the notes"],
   );
   for (const name of ["Set up Buildx", "Log in to GHCR"]) {
     assert.ok(stepBlock(job, name).includes("\n        if: ${{ steps.tag.outputs.go == 'true' }}\n"), name);
   }
   assert.ok(stepBlock(job, "Are both images out").includes("\n        if: ${{ steps.tag.outputs.go == 'true' }}\n"));
-  assert.ok(stepBlock(job, "Write the draft").includes("\n        if: ${{ steps.images.outputs.go == 'true' }}\n"));
+  assert.ok(stepBlock(job, "Write the notes").includes("\n        if: ${{ steps.images.outputs.go == 'true' }}\n"));
   for (const name of ["Run only from main", "Check out", "Set up Node", "Which tag"]) assert.doesNotMatch(stepBlock(job, name), /\n {8}if:/, name);
 });
 
 test("release-notes: the main-only check runs first and refuses any other ref", () => {
-  const steps = jobSteps(jobBlock(notesText(), "draft"));
+  const steps = jobSteps(jobBlock(notesText(), "notes"));
   assert.ok(steps[0].startsWith("      - name: Run only from main\n"), steps[0]);
-  assert.equal(runNotesStep("draft", "Run only from main", { env: { REF: "refs/heads/main" } }).status, 0);
+  assert.equal(runNotesStep("notes", "Run only from main", { env: { REF: "refs/heads/main" } }).status, 0);
   for (const ref of ["refs/heads/feature", "refs/tags/v0.1.2", "refs/heads/main-x", ""]) {
-    const r = runNotesStep("draft", "Run only from main", { env: { REF: ref } });
+    const r = runNotesStep("notes", "Run only from main", { env: { REF: ref } });
     assert.notEqual(r.status, 0, ref);
     assert.match(r.log, /::error::.* is not main/);
   }
-  assert.deepEqual(stepIds(jobBlock(notesText(), "draft")), ["tag", "images", "draft"]);
+  assert.deepEqual(stepIds(jobBlock(notesText(), "notes")), ["tag", "images", "notes"]);
 });
 
 test("release-notes: the main-only refusal encodes the ref it names", () => {
-  const r = runNotesStep("draft", "Run only from main", { env: { REF: "refs/heads/x%0A::warning::y" } });
+  const r = runNotesStep("notes", "Run only from main", { env: { REF: "refs/heads/x%0A::warning::y" } });
   assert.equal(r.status, 1, r.log);
   assert.ok(r.log.includes("::error::refs/heads/x%250A::warning::y is not main"), r.log);
 });
 
 // gh answers by its arguments: the tag refs from REFS, the Releases' tags
-// from RELEASES (drafts included, as the job token sees them), the CHANGELOG
-// at TAG from CHANGELOG_FILE, and a release create copies its notes file to
-// notes.md. GH_STATUS makes every call fail.
+// from RELEASES (published ones for the notes job, whose read token lists no
+// drafts; drafts too for the draft job), the CHANGELOG at TAG from
+// CHANGELOG_FILE, and a release create copies its notes file to notes.md.
+// GH_STATUS makes every call fail.
 const NOTES_GH_STUB = [
   "gh() {",
   '  echo "gh $*" >> "$CALLS"',
@@ -3521,7 +3612,7 @@ const NOTES_DOCKER_STUB = [
 ];
 
 const whichTag = (env) =>
-  runNotesStep("draft", "Which tag", {
+  runNotesStep("notes", "Which tag", {
     stubs: NOTES_GH_STUB,
     setup: withNotesFiles,
     files: ["pwned"],
@@ -3537,20 +3628,21 @@ const whichTag = (env) =>
     },
   });
 
-for (const [name, env, nothingRuns] of [
+for (const [name, env, nothingRuns, notice = /::notice::/] of [
   ["the daily slicer run, from main", { RUN_BRANCH: "main" }, true],
   ["an rc tag", { RUN_BRANCH: "v0.1.2-rc.1" }, true],
   ["a throwaway tag", { RUN_BRANCH: "v0.0.0-test" }, true],
   ["a tag that was never pushed", { RUN_BRANCH: "v0.1.2", REFS: refs("v0.1.0", "v0.1.1") }, false],
-  // A draft is in the list the same way as a published Release.
-  ["a tag that has a Release already", { RUN_BRANCH: "v0.1.2", RELEASES: "v0.1.1 v0.1.2" }, false],
+  // The read token lists published Releases only, so a draft no longer stops
+  // this job; the draft job stops on it.
+  ["a tag that has a published Release", { RUN_BRANCH: "v0.1.2", RELEASES: "v0.1.1 v0.1.2" }, false, /::notice::A Release for v0\.1\.2 exists already \(a published one\)/],
   ["a tag typed by hand with shell in it", { EVENT: "workflow_dispatch", INPUT_TAG: "v0.1.2$(touch pwned)" }, true],
 ]) {
   test(`release-notes which tag: ${name} stops with a notice`, () => {
     const r = whichTag(env);
     assert.equal(r.status, 0, r.log);
     assert.equal(r.outputs.go, "false");
-    assert.match(r.log, /::notice::/);
+    assert.match(r.log, notice);
     assert.equal(r.outputs.tag, undefined);
     assert.equal(r.files.pwned, null, "nothing in the tag ran");
     if (nothingRuns) assert.equal(r.calls, "", "not a release tag: no gh call, so no releases call");
@@ -3581,7 +3673,7 @@ test("release-notes which tag: a failed gh call fails the step", () => {
 // A crash in the tag check must not read as "not a release tag", which would
 // end the run green with no draft.
 test("release-notes which tag: a crash in the tag check fails the step, never reads as not a release tag", () => {
-  const r = runNotesStep("draft", "Which tag", {
+  const r = runNotesStep("notes", "Which tag", {
     stubs: NOTES_GH_STUB,
     setup: (work) => {
       withNotesFiles(work);
@@ -3596,7 +3688,7 @@ test("release-notes which tag: a crash in the tag check fails the step, never re
 });
 
 const imagesOut = (env) =>
-  runNotesStep("draft", "Are both images out", {
+  runNotesStep("notes", "Are both images out", {
     stubs: NOTES_DOCKER_STUB,
     env: {
       VERSION: "0.1.2",
@@ -3676,19 +3768,17 @@ const NOTES_CHANGELOG = [
 ].join("\n");
 const notesImage = (platforms, env) =>
   JSON.stringify(Object.fromEntries(platforms.map((p) => [p, { os: "linux", architecture: p.split("/")[1], config: { Env: env } }])));
-const writeDraft = (env) =>
-  runNotesStep("draft", "Write the draft", {
+const writeNotes = (env, changelog = NOTES_CHANGELOG) =>
+  runNotesStep("notes", "Write the notes", {
     stubs: [...NOTES_GH_STUB, ...NOTES_DOCKER_STUB],
-    files: ["notes.md"],
     setup: (work) => {
       withNotesFiles(work);
       writeFileSync(join(work, "app.json"), notesImage(["linux/amd64", "linux/arm64"], ["PATH=/usr/bin"]));
       writeFileSync(join(work, "slicer.json"), notesImage(["linux/amd64"], ["PATH=/usr/bin", "ORCA_VERSION=2.5.2"]));
-      writeFileSync(join(work, "changelog.md"), NOTES_CHANGELOG);
+      writeFileSync(join(work, "changelog.md"), changelog);
     },
     env: {
       TAG: "v0.1.2",
-      VERSION: "0.1.2",
       APP_DIGEST: NOTES_APP_DIGEST,
       SLICER_DIGEST: NOTES_SLICER_DIGEST,
       GH_TOKEN: "x",
@@ -3705,11 +3795,55 @@ const writeDraft = (env) =>
       ...env,
     },
   });
-const releaseCreates = (calls) => calls.split("\n").filter((c) => c.startsWith("gh release create"));
+// The notes the step hands on, base64 on one line of its outputs.
+const notesOf = (r) => Buffer.from(r.outputs.notes, "base64").toString("utf8");
+const base64 = (s) => Buffer.from(s, "utf8").toString("base64");
+const DRAFT_BODY = "## Summary\n\nbody\n";
+const openDraft = (env) =>
+  runNotesStep("draft", "Open the draft", {
+    stubs: NOTES_GH_STUB,
+    files: ["notes.md"],
+    env: {
+      TAG: "v0.1.2",
+      VERSION: "0.1.2",
+      NOTES: base64(DRAFT_BODY),
+      APP_DIGEST: NOTES_APP_DIGEST,
+      SLICER_DIGEST: NOTES_SLICER_DIGEST,
+      HIGHEST: "true",
+      GH_TOKEN: "x",
+      REPO: NOTES_REPO,
+      ...env,
+    },
+  });
+const releaseCalls = (calls) => calls.split("\n").filter((c) => c.startsWith("gh release"));
+const releaseCreates = (calls) => releaseCalls(calls).filter((c) => c.startsWith("gh release create"));
+// A run of Write the notes that failed hands on nothing the draft job acts on.
+const assertNoNotes = (r) => {
+  assert.notEqual(r.status, 0, r.log);
+  assert.equal(r.outputs.go, undefined);
+  assert.equal(r.outputs.notes, undefined);
+  assert.deepEqual(releaseCalls(r.calls), []);
+};
 const appRow = (notes) => notes.split("\n").find((l) => l.startsWith(`| \`${NOTES_APP}\` |`));
 
-test("release-notes draft: the highest release gets one draft, with latest, and says to publish it as latest", () => {
-  const r = writeDraft({});
+test("release-notes notes: the highest release's notes list latest, and are handed on with highest true", () => {
+  const r = writeNotes({});
+  assert.equal(r.status, 0, r.log);
+  assert.equal(r.outputs.go, "true");
+  assert.equal(r.outputs.highest, "true");
+  const notes = notesOf(r);
+  assert.ok(notes.includes(NOTES_APP_DIGEST), notes);
+  assert.ok(notes.includes(NOTES_SLICER_DIGEST), notes);
+  assert.ok(notes.includes("`0.1.2`, `latest`"), notes);
+  assert.ok(notes.includes("OrcaSlicer 2.5.2"), notes);
+  assert.ok(notes.includes("/compare/v0.1.1...v0.1.2"), notes);
+  assert.ok(!notes.includes("{{"), notes);
+  assert.deepEqual(releaseCalls(r.calls), []);
+  assert.equal(r.summary, "");
+});
+
+test("release-notes draft: opens one draft with the handed-on notes and says to publish it as latest", () => {
+  const r = openDraft({});
   assert.equal(r.status, 0, r.log);
   const creates = releaseCreates(r.calls);
   assert.equal(creates.length, 1, r.calls);
@@ -3717,58 +3851,55 @@ test("release-notes draft: the highest release gets one draft, with latest, and 
     creates[0],
     /^gh release create v0\.1\.2 --repo jonathanmcohen\/platehouse --draft --verify-tag --title Platehouse 0\.1\.2 --notes-file \S+$/,
   );
-  const notes = r.files["notes.md"];
-  assert.ok(notes, "the notes file was handed to gh");
-  assert.ok(notes.includes(NOTES_APP_DIGEST), notes);
-  assert.ok(notes.includes(NOTES_SLICER_DIGEST), notes);
-  assert.ok(notes.includes("`0.1.2`, `latest`"), notes);
-  assert.ok(notes.includes("OrcaSlicer 2.5.2"), notes);
-  assert.ok(notes.includes("/compare/v0.1.1...v0.1.2"), notes);
-  assert.ok(!notes.includes("{{"), notes);
+  assert.equal(r.files["notes.md"], DRAFT_BODY);
   assert.ok(r.summary.includes("--latest=true"), r.summary);
   assert.ok(!r.summary.includes("--latest=false"), r.summary);
   assert.ok(r.summary.includes(NOTES_APP_DIGEST) && r.summary.includes(NOTES_SLICER_DIGEST), r.summary);
 });
 
-test("release-notes draft: a backport lists only its version tag and says to publish with --latest=false", () => {
-  const r = writeDraft({
+test("release-notes notes: a backport lists only its version tag and is handed on with highest false", () => {
+  const r = writeNotes({
     TAG: "v0.1.3",
-    VERSION: "0.1.3",
     REFS: refs("v0.1.0", "v0.1.1", "v0.1.2", "v0.2.0", "v0.1.3"),
     DIGESTS: `${NOTES_APP}:0.1.3=${NOTES_APP_DIGEST} ${NOTES_SLICER}:0.1.3=${NOTES_SLICER_DIGEST} ${NOTES_APP}:latest=${NOTES_OTHER_DIGEST}`,
   });
   assert.equal(r.status, 0, r.log);
-  assert.equal(releaseCreates(r.calls).length, 1, r.calls);
-  const notes = r.files["notes.md"];
+  const notes = notesOf(r);
   assert.equal(appRow(notes).split(" | ")[1], "`0.1.3`");
   assert.ok(notes.includes("/compare/v0.1.2...v0.1.3"), notes);
+  assert.equal(r.outputs.highest, "false");
+});
+
+test("release-notes draft: a backport's summary says to publish with --latest=false", () => {
+  const r = openDraft({ TAG: "v0.1.3", VERSION: "0.1.3", HIGHEST: "false" });
+  assert.equal(r.status, 0, r.log);
+  assert.equal(releaseCreates(r.calls).length, 1, r.calls);
   assert.ok(r.summary.includes("--latest=false"), r.summary);
   assert.ok(!r.summary.includes("--latest=true"), r.summary);
 });
 
-test("release-notes draft: no latest tag at all lists only the version tag", () => {
-  const r = writeDraft({ DIGESTS: `${NOTES_APP}:0.1.2=${NOTES_APP_DIGEST} ${NOTES_SLICER}:0.1.2=${NOTES_SLICER_DIGEST}` });
+test("release-notes notes: no latest tag at all lists only the version tag", () => {
+  const r = writeNotes({ DIGESTS: `${NOTES_APP}:0.1.2=${NOTES_APP_DIGEST} ${NOTES_SLICER}:0.1.2=${NOTES_SLICER_DIGEST}` });
   assert.equal(r.status, 0, r.log);
-  assert.equal(appRow(r.files["notes.md"]).split(" | ")[1], "`0.1.2`");
+  assert.equal(appRow(notesOf(r)).split(" | ")[1], "`0.1.2`");
 });
 
-test("release-notes draft: a registry error reading latest fails before any Release is made", () => {
-  const r = writeDraft({ BROKEN: `${NOTES_APP}:latest` });
-  assert.notEqual(r.status, 0, r.log);
+test("release-notes notes: a registry error reading latest fails before any notes are handed on", () => {
+  const r = writeNotes({ BROKEN: `${NOTES_APP}:latest` });
+  assertNoNotes(r);
   assert.match(r.log, /::error::/);
-  assert.deepEqual(releaseCreates(r.calls), []);
 });
 
-test("release-notes draft: the registry's text reading latest is printed with workflow commands stopped", () => {
-  const r = writeDraft({ BROKEN: `${NOTES_APP}:latest`, BROKEN_TEXT: "::error::injected" });
-  assert.notEqual(r.status, 0, r.log);
+test("release-notes notes: the registry's text reading latest is printed with workflow commands stopped", () => {
+  const r = writeNotes({ BROKEN: `${NOTES_APP}:latest`, BROKEN_TEXT: "::error::injected" });
+  assertNoNotes(r);
   assertStopped(r.log, "::error::injected");
 });
 
 // The platforms and the Orca version come from the very builds whose digests
 // the table lists, not from the version tags, which a later run can move.
-test("release-notes draft: the image facts are read by digest, never by tag", () => {
-  const r = writeDraft({});
+test("release-notes notes: the image facts are read by digest, never by tag", () => {
+  const r = writeNotes({});
   assert.equal(r.status, 0, r.log);
   const reads = r.calls.split("\n").filter((c) => c.includes("{{json .Image}}"));
   assert.deepEqual(reads, [
@@ -3779,8 +3910,8 @@ test("release-notes draft: the image facts are read by digest, never by tag", ()
 
 // The CHANGELOG is read at the tag, named as a tag, so a branch of the same
 // name cannot stand in for it.
-test("release-notes draft: the CHANGELOG is read at refs/tags/<tag>", () => {
-  const r = writeDraft({});
+test("release-notes notes: the CHANGELOG is read at refs/tags/<tag>", () => {
+  const r = writeNotes({});
   assert.equal(r.status, 0, r.log);
   assert.ok(
     r.calls.includes("gh api -H Accept: application/vnd.github.raw repos/jonathanmcohen/platehouse/contents/CHANGELOG.md?ref=refs/tags/v0.1.2"),
@@ -3788,10 +3919,10 @@ test("release-notes draft: the CHANGELOG is read at refs/tags/<tag>", () => {
   );
 });
 
-// Whether to publish as latest is worked out before the draft is made, so a
+// Whether to publish as latest is worked out before anything is handed on, so a
 // failure there never leaves a draft without its summary.
-test("release-notes draft: a failure working out latest fails before any Release is made", () => {
-  const r = runNotesStep("draft", "Write the draft", {
+test("release-notes notes: a failure working out latest fails before any notes are handed on", () => {
+  const r = runNotesStep("notes", "Write the notes", {
     stubs: [...NOTES_GH_STUB, ...NOTES_DOCKER_STUB],
     setup: (work) => {
       withNotesFiles(work);
@@ -3802,7 +3933,6 @@ test("release-notes draft: a failure working out latest fails before any Release
     },
     env: {
       TAG: "v0.1.2",
-      VERSION: "0.1.2",
       APP_DIGEST: NOTES_APP_DIGEST,
       SLICER_DIGEST: NOTES_SLICER_DIGEST,
       GH_TOKEN: "x",
@@ -3818,10 +3948,99 @@ test("release-notes draft: a failure working out latest fails before any Release
       DIGESTS: `${NOTES_APP}:0.1.2=${NOTES_APP_DIGEST} ${NOTES_SLICER}:0.1.2=${NOTES_SLICER_DIGEST} ${NOTES_APP}:latest=${NOTES_APP_DIGEST}`,
     },
   });
-  assert.notEqual(r.status, 0, r.log);
-  assert.deepEqual(releaseCreates(r.calls), []);
+  assertNoNotes(r);
   assert.equal(r.summary, "");
 });
+
+// NOTES_CHANGELOG with a Before you upgrade list in its 0.1.2 section.
+const changelogWithList = (lines) =>
+  NOTES_CHANGELOG.replace("## [0.1.2] - 2026-12-01\n", (heading) => `${heading}\n**Before you upgrade**\n\n${lines.join("\n")}\n`);
+
+test("release-notes: a Before you upgrade list with HTML makes no notes", () => {
+  const r = writeNotes({}, changelogWithList(["- <details>"]));
+  assertNoNotes(r);
+  const errors = r.log.split("\n").filter((l) => l.startsWith("::error::"));
+  assert.equal(errors.length, 1, r.log);
+  assert.ok(errors[0].includes("0.1.2"), errors[0]);
+});
+
+test("release-notes: notes over 90000 bytes are refused before they are handed on", () => {
+  const r = writeNotes({}, changelogWithList(Array(2000).fill(`- ${"x".repeat(60)}`)));
+  assertNoNotes(r);
+  assert.match(r.log, /::error::.*90000/);
+});
+
+// Text that looks like an output delimiter or a workflow command is only text:
+// it forges no output, and the draft holds it as written.
+test("release-notes: the notes reach the draft byte for byte, whatever they hold", () => {
+  const lines = ["- EOF", "- `notes<<ghadelimiter_1`", "- ::error::x", "- 100%0A"];
+  const r = writeNotes({}, changelogWithList(lines));
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(Object.keys(r.outputs).sort(), ["go", "highest", "notes"]);
+  const notes = notesOf(r);
+  for (const line of lines) assert.ok(notes.split("\n").includes(line), `${line}\n${notes}`);
+  const d = openDraft({ NOTES: r.outputs.notes });
+  assert.equal(d.status, 0, d.log);
+  assert.equal(d.files["notes.md"], notes);
+});
+
+for (const [name, notes] of [
+  ["empty", ""],
+  ["cut short", "abc"],
+  ["with a character base64 has not", "abc!"],
+  ["only padding", "===="],
+  // Some base64 commands decode these two to text, and exit 0.
+  ["a real body with its end cut off", base64(DRAFT_BODY).slice(0, -1)],
+  ["a real body with stray characters", `${base64(DRAFT_BODY)}!!!!`],
+]) {
+  test(`release-notes: an empty or garbled hand-over makes no draft: ${name}`, () => {
+    const r = openDraft({ NOTES: notes });
+    assert.notEqual(r.status, 0, r.log);
+    assert.match(r.log, /::error::/);
+    assert.equal(r.calls, "", "refused before any gh call");
+  });
+}
+
+// The draft job's token can push, so its list holds drafts too.
+const releaseExists = (env) =>
+  runNotesStep("draft", "Is there a Release for the tag already", {
+    stubs: NOTES_GH_STUB,
+    files: ["pwned"],
+    env: { TAG: "v0.1.2", GH_TOKEN: "x", REPO: NOTES_REPO, RELEASES: "v0.1.1", ...env },
+  });
+const RELEASES_CALL = "gh api --paginate repos/jonathanmcohen/platehouse/releases?per_page=100 --jq .[].tag_name\n";
+
+test("release-notes draft: a Release for the tag, a draft included, is left alone", () => {
+  const r = releaseExists({ RELEASES: "v0.1.1 v0.1.2" });
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(r.outputs, { go: "false" });
+  assert.match(r.log, /::notice::A Release for v0\.1\.2 exists already \(a draft counts\)/);
+  assert.equal(r.calls, RELEASES_CALL);
+});
+
+test("release-notes draft: a tag with no Release goes", () => {
+  const r = releaseExists({});
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(r.outputs, { go: "true" });
+  assert.equal(r.calls, RELEASES_CALL);
+});
+
+test("release-notes draft: a failed list of the Releases fails the step", () => {
+  const r = releaseExists({ GH_STATUS: "1" });
+  assert.notEqual(r.status, 0, r.log);
+  assert.notEqual(r.outputs.go, "true");
+});
+
+for (const tag of ["v0.1.2$(touch pwned)", "v0.1.2-rc.1"]) {
+  test(`release-notes draft: ${tag} is refused before any gh call`, () => {
+    const r = releaseExists({ TAG: tag });
+    assert.notEqual(r.status, 0, r.log);
+    assert.match(r.log, /::error::/);
+    assert.notEqual(r.outputs.go, "true");
+    assert.equal(r.calls, "");
+    assert.equal(r.files.pwned, null, "nothing in the tag ran");
+  });
+}
 
 test("RELEASING.md describes the draft Release", () => {
   const readme = readFileSync(join(ROOT, "RELEASING.md"), "utf8");
