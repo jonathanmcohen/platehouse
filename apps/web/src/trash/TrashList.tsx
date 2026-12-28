@@ -11,21 +11,25 @@
 // in a background job. A model that is marked cannot be restored, and says
 // so. While the page follows the job it reads the listing again every few
 // seconds, but not in a hidden tab, and the status line is written twice:
-// once when the job is seen ("Emptying the trash"), once when it ends. The
-// page that sent Empty trash ends with how many were deleted. A page that
-// only saw the job, such as one opened while it ran, cannot know how many
-// went before it looked, so it ends with "Empty trash has finished.", and it
-// takes no focus. Either adds, when some could not be deleted, how many stay
-// for the next purge. Only a listing read at or after the server's time in
-// the 202 can end the job: one read before it can arrive after the answer,
-// and would say no job is running. When the 202 has no usable time (the
-// server leaves it out when it cannot read it), the first listing that shows
-// no job ends it. That can be a listing read just before the answer, which
-// ends it early: a known limit. The page goes on reading while it follows
-// the job, even when the read right after the answer fails. When Empty trash
-// marked nothing (everything listed had left the trash meanwhile) the page
-// says so, follows no job and reads the list once. After a click, focus goes
-// to the status line rather than back to the button, which has nothing left
+// once when the job is seen ("Emptying the trash"), once when it ends. When
+// a restore or a page change makes the status line say something else
+// meanwhile, a plain line under it says the trash is being emptied. That line
+// is no live region, so it is not announced again. The page that sent
+// Empty trash ends with how many were deleted. A page that only saw the
+// job, such as one opened while it ran, cannot know how many went before
+// it looked, so it ends with "Empty trash has finished.", and it takes no
+// focus. Either adds, when some could not be deleted, how many stay for
+// the next purge. Only a listing read at or after the server's time in the
+// 202 can end the job: one read before it can arrive after the answer, and
+// would say no job is running. When the 202 has no usable time (the server
+// leaves it out when it cannot read it), the first listing that shows no
+// job ends it. That can be a listing read just before the answer, which
+// ends it early, and a count can then show for a moment before it is true:
+// a known limit. The page goes on reading while it follows the job, even
+// when the read right after the answer fails. When Empty trash marked
+// nothing (everything listed had left the trash meanwhile) the page says
+// so, follows no job and reads the list once. After a click, focus goes to
+// the status line rather than back to the button, which has nothing left
 // to do. No button here takes the disabled attribute, which would push a
 // focused button's focus to the page body: Empty trash with nothing in the
 // trash, a Restore that is running and the Restore of a model whose purge
@@ -121,6 +125,13 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
     cutoff: string;
   } | null>(null);
   const [status, setStatus] = useState("");
+  /** Whether the status line now says the trash is being emptied. */
+  const [statusSaysEmptying, setStatusSaysEmptying] = useState(false);
+  /** The only way to write the status line, so statusSaysEmptying always matches it. */
+  function writeStatus(text: string, emptyingLine = false) {
+    setStatus(text);
+    setStatusSaysEmptying(emptyingLine);
+  }
   const [error, setError] = useState<string | undefined>(undefined);
   const emptyButton = useRef<HTMLButtonElement>(null);
   const statusLine = useRef<HTMLParagraphElement>(null);
@@ -159,7 +170,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
     if (arrived.emptying && following === null) {
       // A page opened mid-job (or another tab's click): say so, and leave focus be.
       setFollowing({ start: arrived.purging, since: null, own: false });
-      setStatus(t("trash.emptying"));
+      writeStatus(t("trash.emptying"), true);
     } else if (
       !arrived.emptying &&
       following !== null &&
@@ -170,11 +181,11 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
         ? deletedSentence(Math.max(0, following.start - left), i18n)
         : t("trash.emptyFinished");
       setFollowing(null);
-      setStatus(left > 0 ? `${ended} ${t("trash.incomplete", { count: left })}` : ended);
+      writeStatus(left > 0 ? `${ended} ${t("trash.incomplete", { count: left })}` : ended);
     }
     if (pagerFollowed.current) {
       pagerFollowed.current = false;
-      setStatus(t("trash.pageOf", { page: arrived.page, count: arrived.pageCount }));
+      writeStatus(t("trash.pageOf", { page: arrived.page, count: arrived.pageCount }));
       statusLine.current?.focus();
     }
   }, [arrived]);
@@ -216,7 +227,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
     if (model.purgeStarted || restoring.has(model.id)) return;
     marking(model.id, true);
     setError(undefined);
-    setStatus("");
+    writeStatus("");
     try {
       await appApi("POST", `/trash/${segment(model.id)}/restore`);
       const leave = () =>
@@ -225,7 +236,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
           models: prev.models.filter((m) => m.id !== model.id),
           total: prev.total - 1,
         }));
-      setStatus(t("trash.restored"));
+      writeStatus(t("trash.restored"));
       if ((trash.data?.pageCount ?? 1) > 1) {
         // Another page's models move up into this one, and the last page may
         // go: keep the rows until the read answers, so the list never shows
@@ -243,7 +254,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
 
   async function emptyTrash() {
     if (asking === null) return;
-    setStatus("");
+    writeStatus("");
     const answer = await appApi<{ queued: number; at?: unknown }>("POST", "/trash/empty", {
       cutoff: asking.cutoff,
     });
@@ -252,11 +263,11 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
     setAsking(null);
     if (answer.queued === 0) {
       // Nothing was marked, so no job was queued: nothing to follow.
-      setStatus(t("trash.nothingDeleted"));
+      writeStatus(t("trash.nothingDeleted"));
     } else {
       // The server has marked the models and queued the job; the page follows it.
       setFollowing({ start: answer.queued, since: usableTime(answer.at), own: true });
-      setStatus(t("trash.emptying"));
+      writeStatus(t("trash.emptying"), true);
     }
     trash.reload();
   }
@@ -286,6 +297,11 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
       <p ref={statusLine} role="status" tabIndex={-1}>
         {status}
       </p>
+      {following !== null && !statusSaysEmptying ? (
+        <p className="studio-muted" data-trash-emptying>
+          {t("trash.emptying")}
+        </p>
+      ) : null}
       {error === undefined ? null : (
         <p role="alert" className="studio-alert studio-alert-alert">
           {error}

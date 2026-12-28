@@ -2287,6 +2287,8 @@ describe("the trash", () => {
     };
     const statusLine = () => document.querySelector<HTMLElement>('[role="status"]');
     const reads = () => callsTo("GET", "/app/api/trash").length;
+    /** How many times the page says s. */
+    const times = (s: string) => text().split(s).length - 1;
     async function confirmEmpty() {
       await click(button("Empty trash"));
       await click(button("Empty trash", dialog() as HTMLElement));
@@ -2410,6 +2412,56 @@ describe("the trash", () => {
       finishEmptying();
       await pollOnce();
       expect(statusLine()?.textContent).toBe("Deleted 101 models for good.");
+    });
+
+    test("a page change during the job keeps the emptying sentence on screen once", async () => {
+      state.trash = trashOf(101).map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      await click(pageLink(2));
+      expect(document.activeElement).toBe(statusLine());
+      expect(statusLine()?.textContent).toBe("Page 2 of 2");
+      expect(times(EMPTYING)).toBe(1);
+      finishEmptying();
+      await pollOnce();
+      expect(times(EMPTYING)).toBe(0);
+    });
+
+    test("a restore during the job keeps the emptying sentence on screen, outside the status line", async () => {
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      // Trashed after Empty trash was confirmed, so the job leaves it alone.
+      state.trash = [
+        ...state.trash,
+        {
+          id: "m-trashed-later",
+          name: "Unseen bracket",
+          creator: null,
+          trashedAt: state.now,
+          purgeAt: "2026-12-12T12:00:00.000Z",
+          purgeStarted: false,
+        },
+      ];
+      await pollOnce();
+      await click(button("Restore Unseen bracket"));
+      expect(statusLine()?.textContent).toBe(
+        "Restored. The model is back in the library with its files, tags and collections.",
+      );
+      expect(times(EMPTYING)).toBe(1);
+      expect(statusLine()?.textContent).not.toContain(EMPTYING);
+    });
+
+    test("right after this page's Empty trash, the emptying sentence is on the page once", async () => {
+      await show("/trash", <TrashPage />);
+      await confirmEmpty();
+      expect(times(EMPTYING)).toBe(1);
+    });
+
+    test("a page opened mid-job shows the emptying sentence once", async () => {
+      state.trash = state.trash.map((m) => ({ ...m, purgeStarted: true }));
+      emptying = true;
+      await show("/trash", <TrashPage />);
+      expect(times(EMPTYING)).toBe(1);
     });
 
     test.each<[string, Record<string, unknown>]>([

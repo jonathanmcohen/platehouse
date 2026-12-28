@@ -57,6 +57,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - A storage server that sends part of a file short, or longer than it said, now stops the MakerWorld description upgrade as an outage, to be tried again later, instead of skipping the file ([#511](https://github.com/jonathanmcohen/platehouse/issues/511)).
 - Empty trash answers that it is emptying even when the server cannot read the time right after queueing it, instead of reporting an error ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
 - A Trash page opened while Empty trash was running now ends with "Empty trash has finished." instead of a count of only the models it saw go, which could be far fewer than were deleted ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- While Empty trash runs, the Trash page keeps saying so after a restore or a page change, until the job ends ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
 
 ### Security
 
