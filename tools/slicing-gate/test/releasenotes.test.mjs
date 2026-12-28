@@ -12,6 +12,7 @@ import {
   beforeYouUpgrade,
   changelogSection,
   githubAnchor,
+  htmlProblems,
   imageFacts,
   imagesTable,
   isReleaseTag,
@@ -109,6 +110,62 @@ test("beforeYouUpgrade: null for 0.1.0, which has no list", () => {
 
 test("beforeYouUpgrade: null when the heading has nothing under it", () => {
   assert.equal(beforeYouUpgrade("## [0.1.9] - x\n\n**Before you upgrade**\n\n### Fixed\n\n- a fix\n"), null);
+});
+
+// ------------------------------------------------------------- raw HTML
+
+const HTML_LIST_CHANGELOG = "## [0.1.2] - x\n\n**Before you upgrade**\n\n- <details>\n\n### Fixed\n";
+
+test("htmlProblems: raw HTML, comments and unclosed fences are problems; code and https autolinks are not", () => {
+  const B = "\x60";
+  const F = B.repeat(3);
+  const refused = [
+    ["- see <!-- unclosed", /HTML comment/],
+    ["- a <!-- closed --> comment", /HTML comment/],
+    ["- <details>hidden</details>", /raw HTML "<details"/],
+    ["- ![x](y) <img src=https://e.invalid/a.png>", /raw HTML "<img"/],
+    ["- end </div>", /raw HTML "<\/div"/],
+    [`- run:\n\n  ${F}sh\n  echo hi\n`, /unclosed code fence/],
+    ["- x\n  ~~~\n  y\n", /unclosed code fence/],
+    // an unmatched backtick does not hide HTML in a later paragraph
+    [`- a ${B} stray\n\n- <details>`, /raw HTML "<details"/],
+  ];
+  const allowed = [
+    `- write ${B}<!-- -->${B} literally`,
+    `- ${B}include<>${B} is fine`,
+    `- ${B}${B}a ${B}<b>${B} b${B}${B} double backticks`,
+    `- example:\n\n  ${F}html\n  <b>bold</b>\n  ${F}\n`,
+    "- ~~~\n  <i>x</i>\n  ~~~",
+    "- see <https://example.com/a?b=1>",
+    "- 1 < 2 and a<3", // a "<" before a digit or a space is text
+  ];
+  for (const [list, pattern] of refused) {
+    const problems = htmlProblems(list);
+    assert.ok(problems.some((p) => pattern.test(p)), `${JSON.stringify(list)}: ${JSON.stringify(problems)}`);
+  }
+  for (const list of allowed) assert.deepEqual(htmlProblems(list), [], JSON.stringify(list));
+});
+
+test("releaseValues refuses a list with HTML, naming the version", () => {
+  const render012 = (changelog) => releaseValues({ ...V011, tag: "v0.1.2", previous: "v0.1.1", changelog });
+  assert.throws(
+    () => render012(HTML_LIST_CHANGELOG),
+    (err) => /0\.1\.2/.test(err.message) && /Before you upgrade/.test(err.message) && /<details/.test(err.message),
+  );
+  // with no list, the TODO comment stands in, and it is not checked
+  const { values } = render012("## [0.1.2] - x\n\n### Fixed\n\n- a fix\n");
+  assert.match(values.before_you_upgrade, /^<!-- TODO/);
+});
+
+test("every Before you upgrade list in the real CHANGELOG is clean", () => {
+  let checked = 0;
+  for (const [, version] of CHANGELOG.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)) {
+    const list = beforeYouUpgrade(changelogSection(CHANGELOG, version));
+    if (list === null) continue;
+    assert.deepEqual(htmlProblems(list), [], version);
+    checked += 1;
+  }
+  assert.ok(checked >= 2, String(checked));
 });
 
 // ---------------------------------------------------------------- images
@@ -378,6 +435,15 @@ test("the command line: a refusal is one ::error:: line, its value quoted", () =
   const lines = r.stderr.split("\n").filter(Boolean);
   assert.equal(lines.length, 1, r.stderr);
   assert.match(lines[0], /^::error::.*"v0\.1\.1\\n::error::x"/);
+});
+
+test("the command line: a list with HTML exits 1 with nothing on stdout", () => {
+  const r = bodyRun({ TAG: "v0.1.2", PREVIOUS: "v0.1.1" }, HTML_LIST_CHANGELOG);
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(r.stdout, "");
+  const lines = r.stderr.split("\n").filter(Boolean);
+  assert.equal(lines.length, 1, r.stderr);
+  assert.match(lines[0], /^::error::.*0\.1\.2/);
 });
 
 test("the command line: is-release-tag and previous", () => {

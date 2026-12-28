@@ -95,6 +95,59 @@ export function beforeYouUpgrade(section) {
   return list === "" ? null : list;
 }
 
+// A fence may open after list markers; a backtick fence's info string has no backtick.
+const FENCE_OPEN = /^(?:[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*[ \t]*(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^[ \t]*(`+|~+)[ \t]*$/;
+
+/** A paragraph without its code spans: a run of n backticks ends at the next run of exactly n. */
+function dropCodeSpans(paragraph) {
+  const runs = [...paragraph.matchAll(/`+/g)];
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < runs.length; i += 1) {
+    const close = runs.findIndex((r, j) => j > i && r[0].length === runs[i][0].length);
+    if (close < 0) continue; // an unmatched run is plain text
+    out += paragraph.slice(from, runs[i].index);
+    from = runs[close].index + runs[close][0].length;
+    i = close;
+  }
+  return out + paragraph.slice(from);
+}
+
+/**
+ * What a Markdown list holds that could hide or add content on a Release page:
+ * HTML comments, raw HTML and unclosed code fences, one entry each. A cautious
+ * reading of CommonMark, not a parser: it errs toward reporting.
+ * @param {string} list @returns {string[]}
+ */
+export function htmlProblems(list) {
+  const problems = [];
+  const outside = [];
+  let fence = null;
+  for (const line of list.split("\n")) {
+    if (fence === null) {
+      const m = FENCE_OPEN.exec(line);
+      if (m && !(m[1][0] === "`" && m[2].includes("`"))) fence = m[1];
+      else outside.push(line);
+    } else {
+      // a run of one character that starts with the opener: the same one, at least as long
+      if (FENCE_CLOSE.exec(line)?.[1].startsWith(fence)) fence = null;
+    }
+  }
+  if (fence !== null) problems.push("an unclosed code fence");
+  for (const paragraph of outside.join("\n").split(/\n[ \t]*\n/)) {
+    const text = dropCodeSpans(paragraph);
+    for (const { index } of text.matchAll(/<(?=[A-Za-z/!?])/g)) {
+      const at = text.slice(index);
+      if (at.startsWith("<!--")) problems.push("an HTML comment");
+      else if (!/^<https:\/\/[^\s<>]+>/.test(at)) {
+        problems.push(`raw HTML ${JSON.stringify(/^<[^\s>]{0,30}/.exec(at)[0])}`);
+      }
+    }
+  }
+  return problems;
+}
+
 /** The anchor GitHub gives a Markdown heading. @param {string} heading @returns {string} */
 export function githubAnchor(heading) {
   return heading
@@ -213,6 +266,12 @@ export function releaseValues({ tag, previous, repoUrl, changelog, app, slicer }
       warnings.push(`CHANGELOG.md at ${tag} still heads ${version} unreleased: ${heading}`);
     }
     list = beforeYouUpgrade(section);
+  }
+  const problems = list === null ? [] : htmlProblems(list);
+  if (problems.length > 0) {
+    throw new Error(
+      `CHANGELOG.md's Before you upgrade list for ${version} holds ${problems.join("; ")}: no draft is made. Write it by hand, as in RELEASING.md, "Cutting a release".`,
+    );
   }
   return {
     values: {
