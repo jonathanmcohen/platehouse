@@ -15,8 +15,10 @@
 #     action, and runs no script from the repository: it lists the Releases,
 #     decodes the notes and opens the draft.
 #
-# How. Every run works the answer out again from durable state, never from the
-# run that triggered it or its result:
+# How. Every new run works the answer out again from durable state, never from
+# the run that triggered it or its result. "Re-run failed jobs" does not: when
+# only the draft job failed, it uses the notes job's old outputs. Use "Re-run
+# all jobs", or a new run by hand, instead. The durable state is:
 #   - the tag: a plain vX.Y.Z (not an rc, not a throwaway tag) that is pushed,
 #     under refs/tags/v in the repository;
 #   - no Release for it yet. This is checked twice. A read token lists
@@ -38,7 +40,11 @@
 # gets them in one env variable, which Linux limits to 131072 bytes, so notes
 # over 90000 bytes (120000 as base64) are refused. It is not an artifact,
 # which would take an action to download in the job that can write. The draft
-# job checks the tag and the base64 again before it uses them.
+# job checks each value again. The tag must be vX.Y.Z and the one the event
+# names, the version is taken from that tag, the digests must be sha256
+# digests, highest must be true or false, and the notes must be base64.
+# Anything else fails the job before it opens a draft. What the notes say is
+# not checked there: the maintainer reads the draft.
 #
 # When it runs: after every run of release or slicer-image finishes, whatever
 # its result, and by hand from main with the tag (workflow_dispatch). Runs for
@@ -114,7 +120,6 @@ jobs:
     outputs:
       go: ${{ steps.notes.outputs.go }}
       tag: ${{ steps.tag.outputs.tag }}
-      version: ${{ steps.tag.outputs.version }}
       app_digest: ${{ steps.images.outputs.app_digest }}
       slicer_digest: ${{ steps.images.outputs.slicer_digest }}
       notes: ${{ steps.notes.outputs.notes }}
@@ -343,11 +348,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      # This job's token can push, so the list holds drafts too.
+      # The tag must be the one the event names, which the concurrency group is
+      # keyed on. This job's token can push, so the list holds drafts too.
       - name: Is there a Release for the tag already
         id: exists
         env:
           TAG: ${{ needs.notes.outputs.tag }}
+          EXPECTED: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
@@ -362,6 +369,10 @@ jobs:
             echo "::error::the notes job handed on $(encode "$TAG"), which is not a vX.Y.Z release tag; no draft is made"
             exit 1
           fi
+          if [ "$TAG" != "$EXPECTED" ]; then
+            echo "::error::the notes job handed on ${TAG}, but this run is for $(encode "$EXPECTED"); no draft is made"
+            exit 1
+          fi
           releases="$(gh api --paginate "repos/${REPO}/releases?per_page=100" --jq '.[].tag_name')"
           if grep -qxF "$TAG" <<<"$releases"; then
             echo "::notice::A Release for ${TAG} exists already (a draft counts); it is left alone, and no draft is made"
@@ -370,14 +381,14 @@ jobs:
           fi
           echo "go=true" >>"$GITHUB_OUTPUT"
 
-      # The shape is checked here, since some base64 commands decode garbage
-      # and exit 0.
+      # The step before checked TAG, and the version comes from it. The other
+      # values are checked here, before gh and the summary. The base64's shape
+      # is checked too, since some base64 commands decode garbage and exit 0.
       - name: Open the draft
         id: draft
         if: ${{ steps.exists.outputs.go == 'true' }}
         env:
           TAG: ${{ needs.notes.outputs.tag }}
-          VERSION: ${{ needs.notes.outputs.version }}
           NOTES: ${{ needs.notes.outputs.notes }}
           APP_DIGEST: ${{ needs.notes.outputs.app_digest }}
           SLICER_DIGEST: ${{ needs.notes.outputs.slicer_digest }}
@@ -385,6 +396,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          VERSION="${TAG#v}"
+          digest='^sha256:[0-9a-f]{64}$'
+          if ! [[ "$APP_DIGEST" =~ $digest ]] || ! [[ "$SLICER_DIGEST" =~ $digest ]]; then
+            echo "::error::the notes job handed on an image digest that is not sha256: and 64 hex characters; no draft is made"
+            exit 1
+          fi
+          if [ "$HIGHEST" != true ] && [ "$HIGHEST" != false ]; then
+            echo "::error::the notes job did not say whether ${TAG} is the highest release; no draft is made"
+            exit 1
+          fi
           notes="${RUNNER_TEMP}/release-notes.md"
           base64_text='^[A-Za-z0-9+/]*={0,2}$'
           if [ -z "$NOTES" ] || [ "$((${#NOTES} % 4))" -ne 0 ] || ! [[ "$NOTES" =~ $base64_text ]]; then

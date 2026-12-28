@@ -3423,7 +3423,6 @@ test("release-notes: runs after release and slicer-image and by hand, one tag at
         "    outputs:",
         "      go: ${{ steps.notes.outputs.go }}",
         "      tag: ${{ steps.tag.outputs.tag }}",
-        "      version: ${{ steps.tag.outputs.version }}",
         "      app_digest: ${{ steps.images.outputs.app_digest }}",
         "      slicer_digest: ${{ steps.images.outputs.slicer_digest }}",
         "      notes: ${{ steps.notes.outputs.notes }}",
@@ -3456,7 +3455,10 @@ test("release-notes: the draft job runs only gh, with values from env", () => {
   assert.deepEqual(stepIds(job), ["exists", "draft"]);
   const names = ["Is there a Release for the tag already", "Open the draft"];
   assert.deepEqual(jobSteps(job).map((s) => s.match(/^ {6}- name: (.+)\n/)?.[1]), names);
-  for (const name of names) assert.doesNotMatch(stepScript(job, name), /(?<![\w./-])(?:node|docker|git)\s/, name);
+  // Any other command that could run or fetch code, by name or by path, in the
+  // scripts without their comment lines.
+  const banned = /(?<![\w.-])(?:node|npm|npx|docker|git|curl|wget|bash|sh|python3?)(?![\w./:=-])/;
+  for (const name of names) assert.doesNotMatch(stepScript(job, name).replace(/^\s*#.*$/gm, ""), banned, name);
   const [exists, open] = names.map((name) => stepBlock(job, name));
   assert.ok(
     exists.includes(
@@ -3464,6 +3466,7 @@ test("release-notes: the draft job runs only gh, with values from env", () => {
         "",
         "        env:",
         "          TAG: ${{ needs.notes.outputs.tag }}",
+        "          EXPECTED: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}",
         "          GH_TOKEN: ${{ github.token }}",
         "          REPO: ${{ github.repository }}",
         "        run: |",
@@ -3479,7 +3482,6 @@ test("release-notes: the draft job runs only gh, with values from env", () => {
         "",
         "        env:",
         "          TAG: ${{ needs.notes.outputs.tag }}",
-        "          VERSION: ${{ needs.notes.outputs.version }}",
         "          NOTES: ${{ needs.notes.outputs.notes }}",
         "          APP_DIGEST: ${{ needs.notes.outputs.app_digest }}",
         "          SLICER_DIGEST: ${{ needs.notes.outputs.slicer_digest }}",
@@ -3805,7 +3807,6 @@ const openDraft = (env) =>
     files: ["notes.md"],
     env: {
       TAG: "v0.1.2",
-      VERSION: "0.1.2",
       NOTES: base64(DRAFT_BODY),
       APP_DIGEST: NOTES_APP_DIGEST,
       SLICER_DIGEST: NOTES_SLICER_DIGEST,
@@ -3871,7 +3872,7 @@ test("release-notes notes: a backport lists only its version tag and is handed o
 });
 
 test("release-notes draft: a backport's summary says to publish with --latest=false", () => {
-  const r = openDraft({ TAG: "v0.1.3", VERSION: "0.1.3", HIGHEST: "false" });
+  const r = openDraft({ TAG: "v0.1.3", HIGHEST: "false" });
   assert.equal(r.status, 0, r.log);
   assert.equal(releaseCreates(r.calls).length, 1, r.calls);
   assert.ok(r.summary.includes("--latest=false"), r.summary);
@@ -3970,6 +3971,18 @@ test("release-notes: notes over 90000 bytes are refused before they are handed o
   assert.match(r.log, /::error::.*90000/);
 });
 
+test("release-notes: notes of exactly 90000 bytes are handed on, and one byte more is refused", () => {
+  const withItem = (length) => writeNotes({}, changelogWithList([`- ${"x".repeat(length)}`]));
+  const rest = Buffer.byteLength(notesOf(withItem(1))) - 1;
+  const most = withItem(90000 - rest);
+  assert.equal(most.status, 0, most.log);
+  assert.equal(most.outputs.go, "true");
+  assert.equal(Buffer.byteLength(notesOf(most)), 90000);
+  const over = withItem(90001 - rest);
+  assertNoNotes(over);
+  assert.match(over.log, /::error::.* 90001 bytes/);
+});
+
 // Text that looks like an output delimiter or a workflow command is only text:
 // it forges no output, and the draft holds it as written.
 test("release-notes: the notes reach the draft byte for byte, whatever they hold", () => {
@@ -4001,12 +4014,40 @@ for (const [name, notes] of [
   });
 }
 
+// The draft job checks the digests and highest it is handed: they go into the
+// summary or say how to publish, so one of another shape stops it before gh.
+for (const [name, env] of [
+  ["an app digest with Markdown after it", { APP_DIGEST: `${NOTES_APP_DIGEST}\n\n## [Forged](https://example.com)` }],
+  ["a slicer digest with Markdown after it", { SLICER_DIGEST: `${NOTES_SLICER_DIGEST}\n\n## [Forged](https://example.com)` }],
+  ["no app digest", { APP_DIGEST: "" }],
+  ["no slicer digest", { SLICER_DIGEST: "" }],
+  ["no highest", { HIGHEST: "" }],
+  ["a highest that is not true or false", { HIGHEST: "true\nfalse" }],
+]) {
+  test(`release-notes draft: ${name} makes no draft`, () => {
+    const r = openDraft(env);
+    assert.equal(r.status, 1, r.log);
+    assert.match(r.log, /^::error::/m);
+    assert.doesNotMatch(r.log, /Forged/);
+    assert.equal(r.calls, "", "refused before any gh call");
+    assert.equal(r.summary, "");
+  });
+}
+
+test("release-notes draft: the version is the tag's, never one handed on", () => {
+  const r = openDraft({ VERSION: "9.9.9" });
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.calls, /--title Platehouse 0\.1\.2 --notes-file/);
+  assert.ok(r.summary.includes("Platehouse 0.1.2"), r.summary);
+  assert.ok(!r.summary.includes("9.9.9"), r.summary);
+});
+
 // The draft job's token can push, so its list holds drafts too.
 const releaseExists = (env) =>
   runNotesStep("draft", "Is there a Release for the tag already", {
     stubs: NOTES_GH_STUB,
     files: ["pwned"],
-    env: { TAG: "v0.1.2", GH_TOKEN: "x", REPO: NOTES_REPO, RELEASES: "v0.1.1", ...env },
+    env: { TAG: "v0.1.2", EXPECTED: "v0.1.2", GH_TOKEN: "x", REPO: NOTES_REPO, RELEASES: "v0.1.1", ...env },
   });
 const RELEASES_CALL = "gh api --paginate repos/jonathanmcohen/platehouse/releases?per_page=100 --jq .[].tag_name\n";
 
@@ -4033,7 +4074,7 @@ test("release-notes draft: a failed list of the Releases fails the step", () => 
 
 for (const tag of ["v0.1.2$(touch pwned)", "v0.1.2-rc.1"]) {
   test(`release-notes draft: ${tag} is refused before any gh call`, () => {
-    const r = releaseExists({ TAG: tag });
+    const r = releaseExists({ TAG: tag, EXPECTED: tag });
     assert.notEqual(r.status, 0, r.log);
     assert.match(r.log, /::error::/);
     assert.notEqual(r.outputs.go, "true");
@@ -4041,6 +4082,18 @@ for (const tag of ["v0.1.2$(touch pwned)", "v0.1.2-rc.1"]) {
     assert.equal(r.files.pwned, null, "nothing in the tag ran");
   });
 }
+
+// Runs are one at a time for the event's tag, so a notes job that handed on
+// another tag would open a draft outside that.
+test("release-notes draft: a tag other than the event's is refused before any gh call", () => {
+  const r = releaseExists({ TAG: "v0.1.1", EXPECTED: "v0.1.2%0A\n::warning::y", RELEASES: "" });
+  assert.equal(r.status, 1, r.log);
+  assert.ok(r.log.includes("v0.1.2%250A%0A::warning::y"), r.log);
+  assert.match(r.log, /^::error::.*v0\.1\.1/m);
+  assert.doesNotMatch(r.log, /^::warning::/m);
+  assert.equal(r.outputs.go, undefined);
+  assert.equal(r.calls, "");
+});
 
 test("RELEASING.md describes the draft Release", () => {
   const readme = readFileSync(join(ROOT, "RELEASING.md"), "utf8");
