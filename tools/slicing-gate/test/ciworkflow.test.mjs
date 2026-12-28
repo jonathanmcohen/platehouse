@@ -4187,9 +4187,16 @@ test("RELEASING.md describes the draft Release", () => {
   const cutting = readme.slice(readme.indexOf("## Cutting a release"), readme.indexOf("## The release gate"));
   const order = ["\n3. ", ".github/release-notes-template.md", `\n   ${byHand}\n`, "\n4. "].map((part) => cutting.indexOf(part));
   assert.ok(order[0] >= 0 && order.every((i, n) => n === 0 || i > order[n - 1]), order.join(" "));
-  // Where a draft written by hand gets the Images table's platforms and Orca version.
-  const step3 = cutting.slice(order[0], order[3]);
-  for (const fact of ["--format '{{json .Image}}'", "`ORCA_VERSION`"]) assert.ok(step3.includes(fact), fact);
+  // Where a draft written by hand gets the Images table's facts, and how its cells read.
+  const step3 = cutting.slice(order[0], order[3]).replace(/\s+/g, " ");
+  for (const fact of [
+    "--format '{{json .Image}}'",
+    "`ORCA_VERSION`",
+    "`(OrcaSlicer X.Y.Z)` after the slicer's platforms",
+    "`latest` in the app's tags only when `latest` is this build",
+  ]) {
+    assert.ok(step3.includes(fact), fact);
+  }
 });
 
 // The publish block, pasted into bash or zsh as the maintainer would, with the
