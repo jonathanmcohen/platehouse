@@ -1,8 +1,8 @@
 // A host whose seccomp profile blocks the Landlock system calls: landrun sees
-// no Landlock at all (ABI 0), the
-// start-up self-test turns the sandbox off as old_kernel, and ?kernel=1 gives
-// the cause landlock_off. The profile allows everything else, so the only
-// difference from the other container tests is the three blocked calls.
+// no Landlock at all (ABI 0), the start-up self-test turns the sandbox off as
+// old_kernel, and ?kernel=1 gives the cause landlock_off. The profile allows
+// everything else, so the only difference from the other container tests is
+// the three blocked calls.
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,8 +73,6 @@ describe("the slicer on a host whose seccomp blocks Landlock", () => {
     );
   });
 
-  // The ABI check is landrun's own refusal: with the Landlock calls failing,
-  // go-landlock reports ABI v0.
   // With the sandbox off a job is refused before its body is read, so no
   // program runs and the heavy-job lock is never taken for work.
   test.each([
@@ -97,6 +95,8 @@ describe("the slicer on a host whose seccomp blocks Landlock", () => {
     },
   );
 
+  // The ABI check is landrun's own refusal: with the Landlock calls failing,
+  // go-landlock reports ABI v0.
   test("a strict landrun here is refused with Got Landlock ABI v0", () => {
     const args = landrunArgs({
       rules: sandboxRules("openscad", { ...IMAGE_PATHS, dir: "/work" }),
