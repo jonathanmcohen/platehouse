@@ -123,7 +123,7 @@ export class PurgeStarted extends Error {
 
   constructor(modelId: string, purgeStartedAt: Date) {
     super(
-      `A purge of the trashed model began at ${purgeStartedAt.toISOString()} and may already have deleted its files, so it cannot be restored; the next purge finishes it`,
+      `The trashed model's purge was committed to at ${purgeStartedAt.toISOString()}: Empty trash was confirmed for it, or a purge began and may have deleted some of its files. It cannot be restored; the next purge finishes it.`,
     );
     this.name = "PurgeStarted";
     this.modelId = modelId;
@@ -292,14 +292,12 @@ export function createTrash(deps: { db: Kysely<DB>; store: PurgeStore }) {
     },
 
     /**
-     * Empty trash's confirmation: marks every model trashed at or before the
-     * cutoff's millisecond, in one statement in the caller's transaction, and
-     * answers how many. trashed_at keeps microseconds, so "at or before
-     * 12:00:00.123" is "before 12:00:00.124". A marker already set is kept.
-     * The rows are locked in id order, as the bulk actions lock theirs, so
-     * two at once cannot deadlock. A restore that
-     * holds a model's row makes this wait, and under READ COMMITTED the lock
-     * then reads the row again, finds the model live and leaves it.
+     * Empty trash's confirmation: marks every model trashed at or before the cutoff's millisecond,
+     * in one statement in the caller's transaction, and answers how many. trashed_at keeps
+     * microseconds, so "at or before 12:00:00.123" is "before 12:00:00.124". A marker already set
+     * is kept. The rows are locked in id order, as the bulk actions lock theirs, so two at once
+     * cannot deadlock. A restore that holds a model's row makes this wait, and under READ COMMITTED
+     * the lock then reads the row again, finds the model live and leaves it.
      */
     async requestPurge(cutoff: Date, trx: Kysely<DB>): Promise<number> {
       const before = new Date(cutoff.getTime() + 1);
