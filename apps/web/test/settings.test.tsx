@@ -775,6 +775,11 @@ function dialog(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[role="dialog"]');
 }
 
+/** The text of what el's aria-describedby points at, which a screen reader reads with its name. */
+function description(el: Element | null): string | null | undefined {
+  return document.getElementById(el?.getAttribute("aria-describedby") ?? "")?.textContent;
+}
+
 async function click(el: HTMLElement): Promise<void> {
   await act(async () => el.click());
   await settle();
@@ -1781,6 +1786,17 @@ describe("the settings page", () => {
     expect(dialog()?.textContent).not.toContain("made by an unknown user");
   });
 
+  test("Sign out everywhere's dialog is described by its message, not by its boxes", async () => {
+    state.unknownTokens = 2;
+    await show("/settings", <SettingsPage />);
+    await click(button("Sign out \u2068Synthetic Me\u2069 (user id subject-me) (you) everywhere"));
+    expect(dialog()).not.toBeNull();
+    expect(description(dialog())).toBe(
+      "\u2068Synthetic Me\u2069 (user id subject-me) (you) is signed out in every browser at once and must sign in again. Someone no longer in the sign-in group cannot.",
+    );
+    expect(description(dialog())).not.toContain("Also revoke");
+  });
+
   test("Sign out everywhere shows the second box unticked, labelled with the count, and unticked again on reopening", async () => {
     state.unknownTokens = 2;
     await show("/settings", <SettingsPage />);
@@ -2167,6 +2183,15 @@ describe("the trash", () => {
     expect(text()).toContain("Old benchy");
     expect(text()).toContain("Broken clip");
     expect(text().split("It is being deleted now and cannot be restored.")).toHaveLength(3);
+  });
+
+  test("Empty trash's dialog is described by its message", async () => {
+    await show("/trash", <TrashPage />);
+    await click(button("Empty trash"));
+    expect(dialog()).not.toBeNull();
+    expect(description(dialog())).toBe(
+      "All 2 models in the trash are deleted for good, with their files. This cannot be undone.",
+    );
   });
 
   test("an Empty trash in flight cannot be cancelled", async () => {

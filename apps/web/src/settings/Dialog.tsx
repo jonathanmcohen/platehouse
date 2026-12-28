@@ -7,7 +7,8 @@
 // A press on the backdrop does not move focus out of the panel either, and the
 // page behind it is inert (useInertOutside), so nothing outside the dialog can
 // take focus or be read while it is open. ConfirmDialog is a Dialog, so it is
-// isolated the same way.
+// isolated the same way. A confirm dialog is described by its message, so a
+// screen reader reads it on opening.
 // ConfirmDialog asks before something that cannot be undone, with the safe
 // choice, Cancel, focused first. Once the change is sent it cannot be called
 // back, so while it runs both buttons are marked aria-disabled and ignore a
@@ -39,6 +40,8 @@ export interface DialogProps {
   returnFocusTo?: RefObject<HTMLElement | null>;
   /** The element focused when the dialog opens; the first focusable one otherwise. */
   initialFocus?: RefObject<HTMLElement | null>;
+  /** The id of the text that describes the dialog, read after its title when it opens. */
+  describedBy?: string;
   children: ReactNode;
 }
 
@@ -66,7 +69,14 @@ function topDialog(): OpenDialog | undefined {
   );
 }
 
-export function Dialog({ title, onClose, returnFocusTo, initialFocus, children }: DialogProps) {
+export function Dialog({
+  title,
+  onClose,
+  returnFocusTo,
+  initialFocus,
+  describedBy,
+  children,
+}: DialogProps) {
   const titleId = useId();
   const backdrop = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -139,6 +149,7 @@ export function Dialog({ title, onClose, returnFocusTo, initialFocus, children }
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={describedBy}
         tabIndex={-1}
         onKeyDown={onKeyDown}
       >
@@ -174,6 +185,7 @@ export function ConfirmDialog({
   const { t } = useI18n();
   const errorText = useErrorText();
   const cancel = useRef<HTMLButtonElement>(null);
+  const messageId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
@@ -200,9 +212,10 @@ export function ConfirmDialog({
       title={title}
       onClose={close}
       initialFocus={cancel}
+      describedBy={messageId}
       {...(returnFocusTo === undefined ? {} : { returnFocusTo })}
     >
-      <p>{message}</p>
+      <p id={messageId}>{message}</p>
       {children}
       {error === undefined ? null : (
         <p role="alert" className="studio-alert studio-alert-alert">
