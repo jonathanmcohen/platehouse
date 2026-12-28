@@ -2251,6 +2251,10 @@ test("slicer-image: the whole container suite runs on the built image before any
   assert.match(suite, /--arg prefix "the image's default filaments equal"/);
   assert.match(suite, /startswith\(\$prefix\)\) and \.status != "passed"/);
   assert.match(suite, /::warning::the filament-digest test was skipped: refresh apps\/slicer\/test\/fixtures\/orca-filaments\.json for this OrcaSlicer version/);
+  // A report without that test at all is its own warning.
+  assert.match(suite, /found="\$\(jq --arg prefix "the image's default filaments equal" '\[\.testResults\[\]\.assertionResults\[\] \| select\(\.title \| startswith\(\$prefix\)\)\] \| length' suite-report\.json\)"/);
+  assert.match(suite, /if \[ "\$found" -eq 0 \]/);
+  assert.match(suite, /::warning::the filament-digest test was not in the report: look for \\"the image's default filaments equal\\" in apps\/slicer\/test\/container\/profiles\.test\.ts/);
   assert.match(suite, /No tests ran \(vitest wrote no report\)/);
   assert.match(suite, /if \[ "\$ran" -eq 0 \]/);
   assert.doesNotMatch(suite, /\n {8}(if|continue-on-error):/);
@@ -2263,6 +2267,60 @@ test("slicer-image: the whole container suite runs on the built image before any
   assert.match(stepBlock(job, "Smoke slice"), /FORCE_FAIL: \$\{\{ inputs\.force_fail \}\}/);
   assert.doesNotMatch(suite, /FORCE_FAIL/);
 });
+
+// Runs the suite step in bash with pnpm stubbed: the stub writes the given
+// vitest JSON report and passes.
+function runSuite(report) {
+  const dir = mkdtempSync(join(tmpdir(), "slicer-suite-"));
+  try {
+    const script = [
+      "set -eo pipefail",
+      'pnpm() { printf "%s" "$REPORT" > suite-report.json; }',
+      stepScript(slicerText(), "Whole container suite"),
+    ].join("\n");
+    return spawnSync("bash", ["-c", script], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, REPORT: JSON.stringify(report), RUNNER_TEMP: dir },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A vitest JSON report of one passed test of another title, so the step always
+// has a test that ran, and the filament-digest test when a status is given.
+const suiteReport = (digestStatus) => {
+  const assertions = [{ title: "the image slices a cube", status: "passed" }];
+  if (digestStatus) {
+    assertions.push({ title: "the image's default filaments equal the pick over the digest", status: digestStatus });
+  }
+  return {
+    numTotalTests: assertions.length,
+    numPendingTests: assertions.filter((a) => a.status === "pending").length,
+    numTodoTests: 0,
+    testResults: [{ assertionResults: assertions }],
+  };
+};
+
+const DIGEST_MISSING =
+  '::warning::the filament-digest test was not in the report: look for "the image\'s default filaments equal" in apps/slicer/test/container/profiles.test.ts';
+const DIGEST_SKIPPED =
+  "::warning::the filament-digest test was skipped: refresh apps/slicer/test/fixtures/orca-filaments.json for this OrcaSlicer version";
+
+for (const [name, digestStatus, expected] of [
+  ["warns when the filament-digest test is missing from the report", null, [DIGEST_MISSING]],
+  ["warns that the filament-digest test was skipped when it was", "pending", [DIGEST_SKIPPED]],
+  ["prints no filament warning when the digest test passed", "passed", []],
+]) {
+  test(`slicer-image: the suite step ${name}`, () => {
+    const result = runSuite(suiteReport(digestStatus));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /The whole container suite passed/);
+    const warnings = result.stdout.split("\n").filter((l) => l.startsWith("::warning::"));
+    assert.deepEqual(warnings, expected);
+  });
+}
 
 // The pushed-image check, as in release.yml: manifest digests from the digest
 // output of both builds, never imageid (PR #217).
