@@ -677,7 +677,7 @@ test("RELEASING.md says how the Node release keys are moved", () => {
   );
   assert.ok(section.includes("could not check, it says so in the log and summary too"), "the weekly check that could not check");
   assert.ok(
-    section.includes("A key may have been removed because it was compromised, so do not merge a pull request that moves Node"),
+    section.includes("A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated as below and base-images has run again."),
     "what a moved keyring can mean",
   );
   // The rotation steps, in this order, each on one line.
@@ -1227,7 +1227,7 @@ test("base-images resolve: a list that does not verify fails, with nothing hande
 // "other", a keyring that is not the pinned one.
 const KEYRING_STEP = "Has Node's release keyring moved";
 const KEYRING_NOTE =
-  'Node\'s active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated: follow RELEASING.md, "Node release keys".';
+  'Node\'s active release keyring on nodejs/release-keys main is no longer the one pinned in .github/scripts/base-images.mjs. A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated and base-images has run again: follow RELEASING.md, "Node release keys".';
 const keyringRun = (env = {}, script = scriptPinnedToFixture(), stubs = []) =>
   runStep("refresh", KEYRING_STEP, {
     stubs: [...RESOLVE_STUBS, ...stubs],

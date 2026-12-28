@@ -29,8 +29,12 @@ are in `.github/workflows/`.
    If that run fails again, or refuses the Before you upgrade list, write the draft by hand once
    both images are out. Copy `.github/release-notes-template.md` to a file outside the repository
    and fill in every `{{...}}`: the list from `CHANGELOG.md` at the tag with no raw HTML, the
-   digests from `docker buildx imagetools inspect <image>:X.Y.Z`, and a `<!-- TODO -->` comment for
-   each `{{todo}}`, which step 5 replaces. Check that the tag has no Release yet, drafts included,
+   digests from `docker buildx imagetools inspect <image>:X.Y.Z`, the platforms and the OrcaSlicer
+   version from `docker buildx imagetools inspect <image>:X.Y.Z --format '{{json .Image}}'` (each
+   platform's `os` and `architecture`, and `ORCA_VERSION` in the slicer's `Env`), and a
+   `<!-- TODO -->` comment for each `{{todo}}`, which step 5 replaces. The Images table has the
+   columns that `imagesTable` in `.github/scripts/release-notes.mjs` writes, with the OrcaSlicer
+   version after the slicer's platforms. Check that the tag has no Release yet, drafts included,
    then open the draft and go on to step 4:
 
    ```sh
@@ -263,7 +267,7 @@ Each weekly run also compares the keyring on nodejs/release-keys `main` with the
 moved, it warns in the run's log and summary and in the bot pull request when the run opens one. When
 it could not check, it says so in the log and summary too. It never fails the run and never prints the
 new hash.
-A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated as below.
+A key may have been removed because it was compromised, so do not merge a pull request that moves Node until the ring is rotated as below and base-images has run again.
 
 When the run fails because the list is signed by a key not in the ring, the error names the key
 the signature claims, from its issuer field: it may be a subkey, and nothing has verified it.
