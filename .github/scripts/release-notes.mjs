@@ -356,10 +356,10 @@ export function render(template, values) {
   return out;
 }
 
-// A link to one of this repository's advisories; the lookbehind keeps another
-// host that ends in github.com out.
+// A link to one of this repository's advisories, with or without www.; the
+// lookbehind keeps another host that ends in github.com out.
 const ADVISORY_LINK = new RegExp(
-  `(?<![0-9a-z.-])github\\.com/${REPO}/security/advisories/(GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})`,
+  `(?<![0-9a-z.-])(?:www\\.)?github\\.com/${REPO}/security/advisories/(GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4})`,
   "gi",
 );
 
@@ -442,6 +442,7 @@ function listReleases() {
     ["api", "--paginate", "--slurp", `repos/${REPO}/releases?per_page=100`],
     {
       encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
       stdio: ["ignore", "pipe", "inherit"],
     },
   );

@@ -510,12 +510,18 @@ test("advisoryLinks: this repository's advisories, each once, in order", () => {
   assert.deepEqual(advisoryLinks(`[b](${ADVISORIES}/${B}) ${ADVISORIES}/${A} ${ADVISORIES}/${B}`), [B, A]);
 });
 
+test("advisoryLinks: a www.github.com link counts", () => {
+  assert.deepEqual(advisoryLinks(`https://www.github.com/jonathanmcohen/platehouse/security/advisories/${A}`), [A]);
+});
+
 test("advisoryLinks: other repositories, other hosts and bare IDs are ignored", () => {
   for (const body of [
     "https://github.com/advisories/GHSA-0000-cccc-3333",
     "https://github.com/fastify/fastify/security/advisories/GHSA-0000-dddd-4444",
     "https://github.com/jonathanmcohen/platehouse-fork/security/advisories/GHSA-0000-eeee-5555",
     "https://notgithub.com/jonathanmcohen/platehouse/security/advisories/GHSA-0000-ffff-6666",
+    `https://notwww.github.com/jonathanmcohen/platehouse/security/advisories/${A}`,
+    `https://evil-www.github.com/jonathanmcohen/platehouse/security/advisories/${A}`,
     A,
   ]) {
     assert.deepEqual(advisoryLinks(body), [], body);
@@ -636,6 +642,12 @@ test("the command line: publish-check passes a clean draft", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "v0.1.2: the draft is ready to publish (0 advisories of this repository checked)\n");
   assert.equal(r.log, "api --paginate --slurp repos/jonathanmcohen/platehouse/releases?per_page=100\n");
+});
+
+test("the command line: publish-check reads a Releases list over 1 MiB", () => {
+  const old = { tag_name: "v0.1.1", draft: false, body: "x".repeat(2 * 1024 * 1024) };
+  const r = publishRun(["v0.1.2"], { pages: [[old], [draftFor("Done.")]] });
+  assert.equal(r.status, 0, r.stderr);
 });
 
 test("the command line: publish-check refuses with one ::error:: line", () => {
