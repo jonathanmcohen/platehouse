@@ -85,7 +85,7 @@ good for comparing and planning, not exact.
 
 ## Plates laid out for a bigger printer
 
-OrcaSlicer (2.5.3 and later, the version in the slicer image) recentres a plate whose objects
+OrcaSlicer 2.5.3 and later (the slicer image has 2.5.5) recentres a plate whose objects
 together fit your bed by itself, keeping every object and the space between them. Nothing more is
 shown for it: the estimate is for the whole plate.
 
