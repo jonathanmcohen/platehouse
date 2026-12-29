@@ -449,6 +449,8 @@ async function fakeApi(input: RequestInfo | URL, init: RequestInit = {}): Promis
   // stays. A cutoff that is not a time, or is later than the server's clock,
   // is refused.
   if (method === "POST" && path === "/app/api/trash/empty") {
+    // Emptying the trash needs a recent sign-in, as making a token does.
+    if (state.signInRequired) return json(403, STALE_ANSWER);
     const cutoff = typeof body?.cutoff === "string" ? Date.parse(body.cutoff) : Number.NaN;
     if (Number.isNaN(cutoff) || cutoff > Date.parse(state.now)) {
       return json(400, { error: "bad_request" });
@@ -2456,6 +2458,37 @@ describe("the trash", () => {
       "All 2 models in the trash are deleted for good, with their files. This cannot be undone.",
     );
   });
+
+  test.each([
+    ["the Trash page", "/trash", "/auth/login?next=/trash"],
+    ["Settings", "/settings", "/auth/login?next=/settings"],
+  ])(
+    "Empty trash refused for an old sign-in on %s offers a sign-in that comes back",
+    async (_name, path, href) => {
+      state.signInRequired = true;
+      await show(path, path === "/trash" ? <TrashPage /> : <SettingsPage />);
+      const empty = button("Empty trash");
+      await click(empty);
+      await click(button("Empty trash", dialog() as HTMLElement));
+      expect(callsTo("POST", "/app/api/trash/empty")).toHaveLength(1);
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(empty);
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+        "To empty the trash, sign in again first.",
+      );
+      expect(link("Sign in again").getAttribute("href")).toBe(href);
+      // Nothing was deleted, and the page follows no job.
+      expect(text()).toContain("Old benchy");
+      expect(text()).not.toContain("Emptying the trash");
+
+      // Once the sign-in is recent, the next try clears the notice.
+      state.signInRequired = false;
+      await click(empty);
+      await click(button("Empty trash", dialog() as HTMLElement));
+      expect(text()).not.toContain("sign in again first");
+      expect(text()).toContain("Emptying the trash");
+    },
+  );
 
   test("an Empty trash in flight cannot be cancelled", async () => {
     await show("/trash", <TrashPage />);

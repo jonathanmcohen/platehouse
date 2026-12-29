@@ -189,6 +189,8 @@ ENV PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin \
     npm_config_store_dir=/root/.pnpm-store
 WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+# pnpm reads every patch the workspace names, even one only the docs site uses.
+COPY patches patches
 COPY packages/threemf/package.json packages/threemf/
 COPY packages/slicer-contract/package.json packages/slicer-contract/
 COPY apps/slicer/package.json apps/slicer/
@@ -218,7 +220,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # scripts/appimage_lib_policy.sh: GL/EGL, X11, GTK 3, WebKitGTK 4.1,
 # GStreamer, fontconfig, the C++ runtime), Mesa for EGL and software GL, GNU
 # time (Orca's peak RSS for the contract), libatomic1 for Node, and tini as
-# PID 1 (see ENTRYPOINT). No X server and no Xvfb: gate item (f) rendered
+# PID 1 (see ENTRYPOINT). login and passwd come with the base image and are
+# named only to take the snapshot's security fixes. No X server and no Xvfb: gate item (f) rendered
 # OpenSCAD headless with EGL.
 RUN printf '%s\n' 'Acquire::Retries "10";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' > /etc/apt/apt.conf.d/80retries \
  && apt-get update --error-on=any \
@@ -227,6 +230,7 @@ RUN printf '%s\n' 'Acquire::Retries "10";' 'Acquire::http::Timeout "30";' 'Acqui
  && apt-get update --error-on=any \
  && apt-get install -y --no-install-recommends \
       ca-certificates openssl \
+      login passwd \
       time \
       tini \
       libatomic1 \

@@ -637,6 +637,8 @@
   "trash.restore": "Restaurar",
   "trash.restoreLabel": "Restaurar {name}",
   "trash.restored": "Restaurado. El modelo ha vuelto a la biblioteca con sus archivos, etiquetas y colecciones.",
+  "trash.signInAgain": "Volver a iniciar sesi\u00f3n",
+  "trash.signInRequired": "Para vaciar la papelera, vuelve a iniciar sesi\u00f3n primero. Platehouse comprueba al iniciar sesi\u00f3n que sigues teniendo acceso.",
   "upload.announce": "{name}: {status}",
   "upload.choose": "Elegir archivos",
   "upload.close": "Cerrar",

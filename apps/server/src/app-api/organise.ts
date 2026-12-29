@@ -14,7 +14,8 @@
 //   POST   /app/api/models/:id/trash                  move to the trash
 //   GET    /app/api/trash                             {models: [... purgeAt], readAt, emptying, purging}
 //   POST   /app/api/trash/:id/restore                 204 | 404 | 409 purge began
-//   POST   /app/api/trash/empty  {cutoff}             202 {queued, at?}
+//   POST   /app/api/trash/empty  {cutoff}             202 {queued, at?} |
+//                                                     403 sign_in_required
 //   POST   /app/api/bulk/add-tags {ids, tags, view}   {changed, unchanged, failed, notInView, tags}
 //   POST   /app/api/bulk/remove-tag {ids, tag, view}  {changed, unchanged, failed, notInView, tag}
 //   POST   /app/api/bulk/add-to-collection {ids, collection, view}
@@ -76,6 +77,13 @@
 // whose purge has begun is listed with purgeStarted, and restore refuses it
 // (409), as restoreModel does.
 //
+// Empty trash deletes for everyone and cannot be undone, so it needs a
+// sign-in in the last TOKEN_SIGN_IN_WINDOW_MS (auth/fresh.ts), else 403
+// sign_in_required, before anything is read or marked: the group is checked
+// only at sign-in, so a session kept by someone since removed from it must
+// not be able to delete the trash. Moving to the trash and restoring can be
+// undone and need only a live session.
+//
 // Empty trash marks only what the page listed. GET /app/api/trash answers
 // readAt, the database's time when it read the list (the clock that stamps
 // trashed_at, so a browser's clock never matters), and the page sends it back
@@ -134,6 +142,8 @@
 import type { FastifyInstance } from "fastify";
 import { type Kysely, sql } from "kysely";
 import type { PgBoss } from "pg-boss";
+import { isFresh, refuseStale, TRASH_SIGN_IN_URL } from "../auth/fresh.js";
+import { sessionOf } from "../auth/gate.js";
 import type { DB, FileKind } from "../db/types.js";
 import { BOSS_JOB, bossDb } from "../jobs/boss.js";
 import { EMPTY_TRASH_EXPIRE_SECONDS, ON_DEMAND_TASKS, QUEUE } from "../jobs/queues.js";
@@ -158,6 +168,8 @@ export interface OrganiseDeps {
   trash: Pick<ReturnType<typeof createTrash>, "trashModel" | "restoreModel" | "requestPurge">;
   /** Where Empty trash queues its job, in the marking's transaction. */
   boss: Pick<PgBoss, "send">;
+  /** The clock Empty trash's sign-in window is read on; the real one when left out. */
+  now?: () => Date;
 }
 
 /** A model as the organising pages show it: its chips and its files. */
@@ -709,7 +721,8 @@ export async function registerOrganiseApi(
       "/trash/empty",
       { schema: { body: CUTOFF_BODY } },
       async (request, reply) => {
-        const { db, trash, boss } = need(deps);
+        const { db, trash, boss, now = () => new Date() } = need(deps);
+        if (!isFresh(sessionOf(request), now())) return refuseStale(reply, TRASH_SIGN_IN_URL);
         const { cutoff } = request.body;
         const cutoffMs = Date.parse(cutoff);
         // Only readAt's own form: a date alone, an offset, or a day that

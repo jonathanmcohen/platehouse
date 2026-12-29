@@ -637,6 +637,8 @@
   "trash.restore": "Restaurer",
   "trash.restoreLabel": "Restaurer {name}",
   "trash.restored": "Restaur\u00e9. Le mod\u00e8le est de retour dans la biblioth\u00e8que avec ses fichiers, ses \u00e9tiquettes et ses collections.",
+  "trash.signInAgain": "Se reconnecter",
+  "trash.signInRequired": "Pour vider la corbeille, reconnectez-vous d'abord. Platehouse v\u00e9rifie \u00e0 la connexion que vous avez toujours acc\u00e8s.",
   "upload.announce": "{name} : {status}",
   "upload.choose": "Choisir des fichiers",
   "upload.close": "Fermer",

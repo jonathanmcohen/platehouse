@@ -104,8 +104,8 @@ revoking a token you made, needs only a live session, unless you tick the box fo
 unknown user: that needs the recent sign-in for yourself too. Signing someone else out, or revoking
 a token someone else made (or one made by an unknown user), needs a sign-in in the last 5 minutes,
 the same as making a token: otherwise Settings asks you to sign in again first, and nothing changes.
-So a session kept by someone you removed from the group cannot be used to sign other people out or
-to revoke their tokens.
+**Empty trash** needs the same recent sign-in. So a session kept by someone you removed from the
+group cannot be used to sign other people out, to revoke their tokens or to empty the trash.
 
 ### Cutting someone off by hand
 

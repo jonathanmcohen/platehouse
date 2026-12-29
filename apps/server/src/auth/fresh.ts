@@ -1,6 +1,6 @@
 // How recent a session's sign-in must be for an act that reaches past the
 // session's own user: making an API token, signing someone else out
-// everywhere, or revoking a token someone else made.
+// everywhere, revoking a token someone else made, or emptying the trash.
 //
 // The sign-in group is checked only at sign-in, and a session keeps nothing
 // it could ask the issuer with later, so a user removed from OIDC_GROUP
@@ -22,6 +22,9 @@ export const TOKEN_SIGN_IN_WINDOW_MS = 5 * 60 * 1000;
 /** Where a refused act sends the user: a fresh sign-in that comes back to Settings. */
 export const TOKEN_SIGN_IN_URL = "/auth/login?next=/settings";
 
+/** The same for Empty trash: the sign-in comes back to the Trash page. */
+export const TRASH_SIGN_IN_URL = "/auth/login?next=/trash";
+
 /** True when the session exists and was signed in at most the window before now. */
 export function isFresh(session: Session | undefined, now: Date): boolean {
   return (
@@ -34,11 +37,11 @@ export const SIGN_IN_REQUIRED_MESSAGE =
   "Sign in again first. Platehouse checks that you are still allowed in when you sign in.";
 
 /** The refusal of an act from an older sign-in: 403 sign_in_required, with where to sign in again. */
-export function refuseStale(reply: FastifyReply): FastifyReply {
+export function refuseStale(reply: FastifyReply, signIn = TOKEN_SIGN_IN_URL): FastifyReply {
   return reply.code(403).send({
     error: "sign_in_required",
     message: SIGN_IN_REQUIRED_MESSAGE,
     code: "sign_in_required",
-    signIn: TOKEN_SIGN_IN_URL,
+    signIn,
   });
 }

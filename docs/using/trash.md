@@ -17,7 +17,8 @@ in the library.
   page; one trashed since, in another tab, stays. The deletion runs in the background: the page
   shows the models as being deleted until they are gone, and says how many were deleted when it is
   done, or, on a page opened while it ran, that it has finished. A model cannot be restored once
-  you confirm Empty trash. After a restart or a storage outage, the deletion finishes when the
+  you confirm Empty trash. It needs a sign-in from the last 5 minutes: if yours is older, nothing is
+  deleted and the page asks you to sign in again first. After a restart or a storage outage, the deletion finishes when the
   server or the storage is back, or at the latest at the 03:30 purge.
 - A purge deletes the model's database rows and its files in the bucket. It cannot be undone in
   Platehouse. With bucket versioning on, the old versions stay at your storage provider for your

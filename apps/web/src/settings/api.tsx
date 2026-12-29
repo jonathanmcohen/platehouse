@@ -41,6 +41,9 @@ export class AppApiError extends Error {
  */
 export const SIGN_IN_AGAIN_URL = "/auth/login?next=/settings";
 
+/** The same from the Trash page, for Empty trash. */
+export const TRASH_SIGN_IN_AGAIN_URL = "/auth/login?next=/trash";
+
 /** True for the server's refusal of an act that needs a sign-in more recent than the session's. */
 export function needsSignIn(failure: unknown): boolean {
   return (

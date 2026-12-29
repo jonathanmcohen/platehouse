@@ -630,6 +630,8 @@
   "trash.restore": "Restore",
   "trash.restoreLabel": "Restore {name}",
   "trash.restored": "Restored. The model is back in the library with its files, tags and collections.",
+  "trash.signInAgain": "Sign in again",
+  "trash.signInRequired": "To empty the trash, sign in again first. Platehouse checks that you are still allowed in when you sign in.",
   "upload.announce": "{name}: {status}",
   "upload.choose": "Choose files",
   "upload.close": "Close",

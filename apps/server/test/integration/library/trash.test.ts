@@ -3,11 +3,14 @@
 // again after it failed part way.
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import fastifyCookie from "@fastify/cookie";
 import Fastify from "fastify";
 import { type Kysely, type KyselyPlugin, sql } from "kysely";
 import type { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { registerOrganiseApi } from "../../../src/app-api/organise.js";
+import { installGate } from "../../../src/auth/gate.js";
+import { SESSION_COOKIE, type Sessions } from "../../../src/auth/sessions.js";
 import { uuidv7 } from "../../../src/db/ids.js";
 import type { DB } from "../../../src/db/types.js";
 import { BOSS_JOB, createBoss } from "../../../src/jobs/boss.js";
@@ -97,9 +100,28 @@ async function databaseCutoff(): Promise<string> {
   return cutoff;
 }
 
+const ORIGIN = "https://platehouse.test";
+const COOKIE = "a".repeat(43);
+/** What a request from the signed-in page carries. */
+const SIGNED_IN = { headers: { origin: ORIGIN }, cookies: { [SESSION_COOKIE]: COOKIE } };
+/** One session, always signed in just now: Empty trash needs a recent sign-in. */
+const justSignedIn = {
+  find: async (cookie: string | undefined) =>
+    cookie === COOKIE
+      ? {
+          id: "A".repeat(43),
+          subject: "subject-trash",
+          displayName: null,
+          createdAt: new Date(),
+          expiresAt: daysFromNow(1),
+          idleExpiresAt: daysFromNow(1),
+        }
+      : undefined,
+} as unknown as Sessions;
+
 /**
- * The organising routes over this file's database (or the one given) and
- * boss, with the given trash. With logs, the app's warnings and errors are
+ * The organising routes behind the gate, over this file's database (or the
+ * one given) and boss, with the given trash; send SIGNED_IN with a request. With logs, the app's warnings and errors are
  * added to it, one JSON line each.
  */
 async function organiseApp(
@@ -108,6 +130,12 @@ async function organiseApp(
 ) {
   const app = Fastify({
     logger: logs === undefined ? false : { level: "warn", stream: { write: (l) => logs.push(l) } },
+  });
+  await app.register(fastifyCookie);
+  installGate(app, {
+    sessions: justSignedIn,
+    publicOrigin: ORIGIN,
+    absoluteUrl: (path) => `${ORIGIN}${path}`,
   });
   await registerOrganiseApi(app, { db, trash, boss });
   await app.ready();
@@ -159,6 +187,7 @@ async function emptyTrash(
     const res = await app.inject({
       method: "POST",
       url: "/app/api/trash/empty",
+      ...SIGNED_IN,
       payload: { cutoff },
     });
     return { status: res.statusCode, body: res.json(), runJob: () => trash.purgeMarked() };
@@ -171,7 +200,11 @@ async function emptyTrash(
 async function restoreThroughApi(modelId: string): Promise<number> {
   const app = await organiseApp(trashFor());
   try {
-    const res = await app.inject({ method: "POST", url: `/app/api/trash/${modelId}/restore` });
+    const res = await app.inject({
+      method: "POST",
+      url: `/app/api/trash/${modelId}/restore`,
+      ...SIGNED_IN,
+    });
     return res.statusCode;
   } finally {
     await app.close();
@@ -1198,10 +1231,8 @@ describe("Empty trash (POST /app/api/trash/empty)", () => {
     await sleep(5);
     const app = await organiseApp(trash);
     try {
-      const listing = (await app.inject({ method: "GET", url: "/app/api/trash" })).json() as {
-        readAt: string;
-        emptying: boolean;
-      };
+      const res = await app.inject({ method: "GET", url: "/app/api/trash", ...SIGNED_IN });
+      const listing = res.json() as { readAt: string; emptying: boolean };
       expect(Date.parse(listing.readAt)).toBeGreaterThanOrEqual(at);
       expect(listing.emptying).toBe(true);
     } finally {

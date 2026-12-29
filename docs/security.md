@@ -45,6 +45,10 @@ See [Sign-in](./sign-in.md). Every request that changes something must come from
 page itself (its `Origin` must equal `PUBLIC_ORIGIN`), so another site cannot make your browser
 change your library.
 
+**Empty trash** also needs a sign-in from the last 5 minutes, so someone removed from the group
+cannot use an old session to delete the trash for good. Moving a model to the trash and restoring
+it need only a live session.
+
 ## API tokens
 
 Each API client, such as a script or another tool on one computer, gets its own token.

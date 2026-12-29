@@ -67,3 +67,17 @@ overrides:
   "hast-util-raw>parse5": ">=8.1.1 <9"
   "parse5-htmlparser2-tree-adapter>parse5": ">=8.1.1 <9"
   "parse5-parser-stream>parse5": ">=8.1.1 <9"
+  # domutils before 4.1.0, reported in December 2026: crashing or slow on
+  # deeply nested or very wide HTML. In the docs site it comes in through
+  # cheerio, css-select and htmlparser2, whose releases in use ask for 2.x or
+  # 3.x. 4.x dropped six functions those releases still read from it; they
+  # moved to domhandler, and patches/domutils@4.1.2.patch exports them from
+  # there again. The version is exact because the patch is for it. Drop both
+  # when the docs site's packages ask for domutils 4.1 themselves.
+  "cheerio>domutils": "4.1.2"
+  "cheerio-select>domutils": "4.1.2"
+  "css-select>domutils": "4.1.2"
+  "htmlparser2>domutils": "4.1.2"
+
+patchedDependencies:
+  "domutils@4.1.2": patches/domutils@4.1.2.patch

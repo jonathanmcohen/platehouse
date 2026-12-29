@@ -55,13 +55,24 @@
 // it moves no focus. Restoring the last model of the last page keeps its row
 // until the read again answers, so the trash never shows as empty for a
 // moment. Empty trash's count is the whole trash, not the page on screen,
-// because the cutoff covers every page.
+// because the cutoff covers every page. Empty trash needs a recent sign-in:
+// when the server refuses it with sign_in_required nothing is deleted, the
+// dialog closes, focus goes back to the button, and an alert offers a sign-in
+// that comes back to this page.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import { ENGLISH_I18N, type I18n, useI18n } from "../i18n/I18n";
 import { Pager } from "../library/Pager";
 import { pageFrom } from "../library/paging";
-import { appApi, segment, useAppApi, useErrorText } from "../settings/api";
+import {
+  appApi,
+  needsSignIn,
+  SIGN_IN_AGAIN_URL,
+  segment,
+  TRASH_SIGN_IN_AGAIN_URL,
+  useAppApi,
+  useErrorText,
+} from "../settings/api";
 import { ConfirmDialog } from "../settings/Dialog";
 import { focusLost, useRowFocus } from "../settings/focus";
 import { useWhileVisible } from "../visibility";
@@ -141,6 +152,8 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
     setStatusSaysEmptying(emptyingLine);
   }
   const [error, setError] = useState<string | undefined>(undefined);
+  /** Whether Empty trash was refused for an older sign-in: the page offers Sign in again. */
+  const [signInNeeded, setSignInNeeded] = useState(false);
   const emptyButton = useRef<HTMLButtonElement>(null);
   const statusLine = useRef<HTMLParagraphElement>(null);
   const errorLine = useRef<HTMLParagraphElement>(null);
@@ -258,6 +271,7 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
     if (model.purgeStarted || restoring.has(model.id)) return;
     marking(model.id, true);
     setError(undefined);
+    setSignInNeeded(false);
     writeStatus("");
     try {
       await appApi("POST", `/trash/${segment(model.id)}/restore`);
@@ -286,9 +300,16 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
   async function emptyTrash() {
     if (asking === null) return;
     writeStatus("");
-    const answer = await appApi<{ queued: number; at?: unknown }>("POST", "/trash/empty", {
-      cutoff: asking.cutoff,
-    });
+    setSignInNeeded(false);
+    let answer: { queued: number; at?: unknown };
+    try {
+      answer = await appApi("POST", "/trash/empty", { cutoff: asking.cutoff });
+    } catch (failure) {
+      if (!needsSignIn(failure)) throw failure;
+      setAsking(null);
+      setSignInNeeded(true);
+      return;
+    }
     // The status line takes focus: Empty trash has nothing left to do.
     emptyReturn.current = statusLine.current;
     setAsking(null);
@@ -357,6 +378,14 @@ export function TrashList({ pageParam = "page" }: { pageParam?: string }) {
           {error}
         </p>
       )}
+      {signInNeeded ? (
+        <p role="alert" className="studio-alert studio-alert-alert">
+          {t("trash.signInRequired")}{" "}
+          <a href={pathname === "/settings" ? SIGN_IN_AGAIN_URL : TRASH_SIGN_IN_AGAIN_URL}>
+            {t("trash.signInAgain")}
+          </a>
+        </p>
+      ) : null}
       {trash.error === undefined ? null : (
         <p ref={errorLine} role="alert" tabIndex={-1} className="studio-alert studio-alert-alert">
           {trash.error}

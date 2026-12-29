@@ -1,0 +1,12 @@
+diff --git a/dist/index.js b/dist/index.js
+index 6ad123e..2fe99cd 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -5,4 +5,6 @@ export * from "./manipulation.js";
+ export * from "./querying.js";
+ export * from "./stringify.js";
+ export * from "./traversal.js";
++// Platehouse: css-select 4 and 5, cheerio-select 2 and cheerio 1 read these here.
++export { hasChildren, isCDATA, isComment, isDocument, isTag, isText } from "domhandler";
+ //# sourceMappingURL=index.js.map
+\ No newline at end of file

@@ -5,6 +5,7 @@
 !package.json
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
+!patches
 !tsconfig.base.json
 !packages/threemf/package.json
 !packages/threemf/tsconfig.json
