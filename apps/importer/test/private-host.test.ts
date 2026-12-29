@@ -50,6 +50,9 @@ describe("isPrivateHost", () => {
     "db.internal",
     "box.localdomain",
     "localhost.localdomain",
+    "localhost4.localdomain4",
+    "localhost6.localdomain6",
+    "LOCALHOST4.LOCALDOMAIN4.",
   ])("refuses %s", (host) => {
     expect(isPrivateHost(host)).toBe(true);
   });

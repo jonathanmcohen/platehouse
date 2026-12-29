@@ -267,7 +267,7 @@ beforeAll(async () => {
       settings: { settings: env.repos.settings, estimates },
       // The sign-in window is measured on the sessions' clock (issue #377).
       tokens: { tokens, list: () => tokenList(), now: () => auth.clock.now },
-      organise: { db: env.db, trash, boss },
+      organise: { db: env.db, trash, boss, now: () => auth.clock.now },
     },
     logger: { write: (line: string) => lines.push(line) },
     // A web folder that is never built, so a shell page answers NOT_BUILT
@@ -1205,6 +1205,11 @@ async function trashedAtExactly(modelId: string, at: string): Promise<void> {
 }
 
 describe("the trash", () => {
+  // Empty trash needs a recent sign-in, on the sessions' clock as for tokens.
+  beforeEach(async () => {
+    session = (await auth.sessions.start("subject-settings", "Synthetic Settings User")).id;
+  });
+
   test("lists each trashed model with its purge date, and restore brings it back", async () => {
     const tag = `kept-${marker()}`;
     const seeded = await seedStoredModel(env);

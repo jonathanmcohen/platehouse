@@ -60,6 +60,8 @@ WORKDIR /src
 # The server and the web app with everything they build from: the root (for
 # tsc and @types/node) and the three workspace packages.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+# pnpm reads every patch the workspace names, even one only the docs site uses.
+COPY patches patches
 COPY packages/threemf/package.json packages/threemf/
 COPY packages/makerworld/package.json packages/makerworld/
 COPY packages/slicer-contract/package.json packages/slicer-contract/
