@@ -6,7 +6,7 @@ A self-hosted library for 3D print files. It reads every plate in a Bambu Studio
 `.3mf`, estimates print time and filament for your printers with OrcaSlicer, and keeps the files
 in your own S3-compatible storage.
 
-Documentation: <https://jonathanmcohen.github.io/platehouse/>. Start with [Install](https://jonathanmcohen.github.io/platehouse/install).
+Documentation: <https://platehouse.jonco.dev/>. Start with [Install](https://platehouse.jonco.dev/install).
 
 ## What it does
 
@@ -30,7 +30,7 @@ Documentation: <https://jonathanmcohen.github.io/platehouse/>. Start with [Insta
 - It does not talk to printers: no sending jobs, no monitoring.
 - It keeps no G-code. A slice is used for its numbers and then thrown away.
 - It is not meant for the open internet. Run it on your own network or behind a VPN, and read
-  [Security](https://jonathanmcohen.github.io/platehouse/security).
+  [Security](https://platehouse.jonco.dev/security).
 
 ## What you need
 
@@ -43,7 +43,7 @@ Documentation: <https://jonathanmcohen.github.io/platehouse/>. Start with [Insta
 - An S3-compatible bucket.
 - An OpenID Connect provider, with a group for the people who may sign in.
 - A reverse proxy with TLS. See the
-  [reverse proxy guides](https://jonathanmcohen.github.io/platehouse/reverse-proxy).
+  [reverse proxy guides](https://platehouse.jonco.dev/reverse-proxy).
 
 ## Quick start
 
@@ -53,11 +53,11 @@ Documentation: <https://jonathanmcohen.github.io/platehouse/>. Start with [Insta
 3. Create the three Docker networks the example uses, then run `docker compose up -d`.
 4. Put the app behind your reverse proxy and sign in.
 
-The [Install page](https://jonathanmcohen.github.io/platehouse/install) walks through each
+The [Install page](https://platehouse.jonco.dev/install) walks through each
 step. A deployment pins the version tag, as the example file does:
 `ghcr.io/jonathanmcohen/platehouse:0.1.3`, with the slicer image
 `ghcr.io/jonathanmcohen/platehouse-slicer:0.1.3` at the same version. See also
-[Backups and upgrades](https://jonathanmcohen.github.io/platehouse/backups-and-upgrades).
+[Backups and upgrades](https://platehouse.jonco.dev/backups-and-upgrades).
 
 ## API
 
@@ -65,7 +65,7 @@ Platehouse has an HTTP API for scripts and tools such as AI coding assistants: u
 search the library, read models, plates and their estimates, download files, and add or remove
 tags and collections. It never deletes anything. Make a token in Settings, under API tokens, and
 send it as `Authorization: Bearer <token>`. The
-[API guide](https://jonathanmcohen.github.io/platehouse/api) covers tokens, errors, limits and
+[API guide](https://platehouse.jonco.dev/api) covers tokens, errors, limits and
 curl examples. The OpenAPI 3.0 document is at `GET /api/v1/openapi.json` (it needs a token too).
 
 ## Status
