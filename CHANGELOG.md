@@ -6,6 +6,8 @@ All notable changes to Platehouse are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-29
+
 ### Changed
 
 - Emptying a very large trash may now run for an hour at a time, not 15 minutes, before it is stopped and tried again ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
@@ -13,6 +15,7 @@ All notable changes to Platehouse are recorded here. The format follows
 - Empty trash asks you to sign in again when your last sign-in was more than 5 minutes ago, as creating an API token does. Moving a model to the trash and restoring it are unchanged.
 - The importer treats two more names for the local machine, `localhost4.localdomain4` and `localhost6.localdomain6`, as private.
 - The docs site is built with domutils 4.1.2. Platehouse itself does not use it.
+- Both images run on Node 26.15.1, and the slicer image takes Ubuntu's security fixes up to 29 December 2026. The npm packages are updated too.
 
 ## [0.1.2] - 2026-12-28
 
