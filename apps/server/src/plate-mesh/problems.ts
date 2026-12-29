@@ -35,8 +35,7 @@ export interface ProblemMemory {
 }
 
 type Entry =
-  | { kind: "plate"; problem: PlateMeshProblem }
-  | { kind: "busy"; until: number; strikes: number };
+  { kind: "plate"; problem: PlateMeshProblem } | { kind: "busy"; until: number; strikes: number };
 
 export function createProblemMemory(opts: {
   now: () => number;

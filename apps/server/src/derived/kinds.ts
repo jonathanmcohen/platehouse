@@ -171,11 +171,7 @@ export interface DerivedOutcome {
 }
 
 export type DerivedErrorCode =
-  | "not_found"
-  | "not_derivable"
-  | "wrong_type"
-  | "too_large"
-  | "storage_unavailable";
+  "not_found" | "not_derivable" | "wrong_type" | "too_large" | "storage_unavailable";
 
 /** A call refused with a plain message for the user. */
 export class DerivedError extends Error {

@@ -85,9 +85,7 @@ export interface NewModel {
  * holds. exists: the model with that externalRef is in the trash.
  */
 export type CreateResult =
-  | { created: PlatehouseModel }
-  | { found: PlatehouseModel }
-  | { exists: true; trashed: boolean };
+  { created: PlatehouseModel } | { found: PlatehouseModel } | { exists: true; trashed: boolean };
 
 export interface PlatehouseOptions {
   base: string;

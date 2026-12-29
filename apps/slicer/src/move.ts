@@ -54,11 +54,7 @@ export const WORKER_REASONS = [
 
 /** Why a plate was not moved: the worker's reasons, and the ones the server answers itself. */
 export type NotMovedReason =
-  | (typeof WORKER_REASONS)[number]
-  | "bed_shape"
-  | "no_space"
-  | "sandbox_off"
-  | "failed";
+  (typeof WORKER_REASONS)[number] | "bed_shape" | "no_space" | "sandbox_off" | "failed";
 
 /** The sentence for each reason, put after the too-big detail. */
 export const NOT_MOVED: Readonly<Record<NotMovedReason, string>> = Object.freeze({
@@ -81,8 +77,7 @@ export const NOT_MOVED: Readonly<Record<NotMovedReason, string>> = Object.freeze
 export const MOVED_STILL_REFUSED = "Moved to the middle of this bed, the plate was still refused.";
 
 export type MoveResult =
-  | { moved: true; dx: number; dy: number }
-  | { moved: false; why: (typeof WORKER_REASONS)[number] };
+  { moved: true; dx: number; dy: number } | { moved: false; why: (typeof WORKER_REASONS)[number] };
 
 /** A shift is at most from one edge of the range to the other. */
 const shift = z
@@ -97,8 +92,7 @@ export const moveResult: z.ZodType<MoveResult> = z.discriminatedUnion("moved", [
 ]);
 
 export type MoveDecision =
-  | { move: true; dx: number; dy: number }
-  | { move: false; why: (typeof WORKER_REASONS)[number] };
+  { move: true; dx: number; dy: number } | { move: false; why: (typeof WORKER_REASONS)[number] };
 
 /** The most plates a project can have (the 3MF reader's own limit). */
 const MAX_PLATES = 128;
