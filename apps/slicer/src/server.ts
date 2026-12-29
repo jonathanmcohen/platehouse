@@ -1,12 +1,14 @@
 // The slicer server: Slicer HTTP contract v2 on port
 // 8080, inside the slicer container. It sits on the internal network only,
-// has no auth and holds no secrets, because it opens untrusted files: the app sends it a file and gets
+// has no auth and holds no secrets, because it opens untrusted files: the app
+// sends it a file and gets
 // numbers, a render or a mesh back. Plain node:http, no web framework: the
 // surface is seven routes, and the container opens untrusted files, so it
 // carries as little as it can.
 //
 // - One heavy job at a time: a slice, an OpenSCAD render (a .scad's, or an
-//   STL's preview picture) or a STEP conversion. The container's 4g is sized from a single slice, so a
+//   STL's preview picture) or a STEP conversion. The container's 4g is sized
+//   from a single slice, so a
 //   request for any of them while one runs is 409 busy, answered before its
 //   body is read and with the connection closed, so no socket waits. The
 //   close lingers (closeLingering, guard.ts): the server drains a body still
@@ -33,10 +35,11 @@
 //   is set (sandboxGate).
 // - Every external program runs in its own process group, killed whole at
 //   its time cap (SLICE_TIMEOUT_SECONDS, default SLICE_PLATE_SECONDS + 60).
-//   OpenSCAD, OrcaSlicer and the STEP worker each run under prlimit and
+//   OpenSCAD, OrcaSlicer and the STEP worker each start as choom, which
+//   makes them the kernel's first OOM victim, then run under prlimit and
 //   landrun with their own rules (sandbox.ts); a slice or conversion that
 //   SLICER_ALLOW_UNSANDBOXED lets run while the sandbox is off runs under
-//   prlimit alone.
+//   choom and prlimit alone.
 // - An error in a request costs that request, never the process (guard.ts):
 //   it is answered 500, or its connection is closed, and its job is undone
 //   (program killed, folder deleted, lock freed). The 500 closes with the
@@ -44,9 +47,11 @@
 import { randomUUID } from "node:crypto";
 import {
   createWriteStream,
+  lstatSync,
   mkdirSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statfsSync,
 } from "node:fs";
@@ -58,17 +63,28 @@ import { fileURLToPath } from "node:url";
 import {
   CONTRACT_VERSION,
   type ErrorBody,
+  type KernelCause,
   LIMITS,
   type Limits,
   type SandboxOffBody,
   type SandboxState,
+  type SliceResult,
   slicerContract,
 } from "@platehouse/slicer-contract";
 import { readProject } from "@platehouse/threemf";
 import { z } from "zod";
 import { closeLingering, guardRequests, installCrashGuard, whenRequestFails } from "./guard.js";
+import { type KernelInfo, readKernelInfo } from "./kernel.js";
+import {
+  MOVE_COPY_FILE,
+  MOVED_STILL_REFUSED,
+  NOT_MOVED,
+  type NotMovedReason,
+  runMoveWorker,
+} from "./move.js";
 import {
   bedTooSmall,
+  cut,
   isCleanOffBed,
   ORCA_FOLDER,
   orcaArgs,
@@ -77,6 +93,7 @@ import {
 } from "./orca.js";
 import { loadProfiles } from "./profiles.js";
 import {
+  oomFirst,
   prlimitCommand,
   reapLeftovers,
   runGroup,
@@ -101,7 +118,7 @@ export interface SlicerConfig {
   profilesDir: string;
   /**
    * OrcaSlicer's own binary, bin/orca-slicer in its AppImage tree, run with
-   * its launcher's environment (launcherEnv in orca.ts), not AppRun.
+   * its launcher's environment (launcherEnv in orca-env.ts), not AppRun.
    */
   orcaBin: string;
   /** OrcaSlicer's extracted AppImage tree, which its sandbox may run code from. */
@@ -111,12 +128,19 @@ export interface SlicerConfig {
   openscadBin: string;
   openscadDir: string;
   landrunBin: string;
+  /**
+   * util-linux choom, which makes each sandboxed program the kernel's first
+   * OOM victim (sandbox.ts).
+   */
+  choomBin: string;
   /** util-linux prlimit, which sets each sandboxed program's resource limits (sandbox.ts). */
   prlimitBin: string;
   /** A file outside every job folder that the sandbox self-test imports. */
   sandboxProbe: string;
   /** The STEP worker module, run with this Node (normally dist/src/step.js). */
   stepWorker: string;
+  /** The move worker module, run with this Node (normally dist/src/move.js). */
+  moveWorker: string;
   /** This Node's folder (bin/node inside it), which the STEP worker's sandbox may run code from. */
   nodeDir: string;
   /** The built app, which the STEP worker's sandbox may read (step.js, occt-import-js). */
@@ -140,18 +164,28 @@ export interface SlicerConfig {
    * conversion still runs (without the sandbox); renders never do.
    */
   allowUnsandboxed: boolean;
+  /**
+   * The kernel's release and security modules, read when the check finds an
+   * old kernel. Default readKernelInfo.
+   */
+  kernelInfo?: () => KernelInfo;
   /** The start-up check's retry delays; tests shorten them. Default SANDBOX_RETRY. */
   sandboxRetry?: SandboxRetry;
+  /**
+   * Schedules the start-up check's next retry; tests pass one that they fire
+   * by hand. Default defaultSandboxRetryTimer.
+   */
+  sandboxRetryTimer?: (run: () => void, delayMs: number) => { cancel(): void };
   /**
    * Kill the processes left behind once a job is released (reapLeftovers
    * in sandbox.ts, issue #153). loadConfig turns it on only where the
    * server runs under tini as in the image (runsUnderTini), never on a host
    * where PID 1 has children of its own.
    */
-  reapOrphans?: boolean;
+  reapLeftBehind?: boolean;
   /**
    * What release() runs to clean up processes left behind; tests pass a
-   * spy. Default: reapLeftovers when reapOrphans is on,
+   * spy. Default: reapLeftovers when reapLeftBehind is on,
    * nothing otherwise.
    */
   reap?: () => number[];
@@ -176,6 +210,17 @@ export const SANDBOX_RETRY: SandboxRetry = Object.freeze({
 /** The wait before the retry that follows the `failures`-th check_failed (1 for the first). */
 export function retryDelayMs(failures: number, retry: SandboxRetry = SANDBOX_RETRY): number {
   return Math.min(retry.initialMs * 2 ** Math.max(0, failures - 1), retry.maxMs);
+}
+
+/**
+ * The start-up check's retry timer: runs `run` once after `delayMs`. It is
+ * unref'd, so a pending retry never keeps the process alive, and cancel()
+ * stops it.
+ */
+export function defaultSandboxRetryTimer(run: () => void, delayMs: number): { cancel(): void } {
+  const timer = setTimeout(run, delayMs);
+  timer.unref();
+  return { cancel: () => clearTimeout(timer) };
 }
 
 /**
@@ -204,6 +249,11 @@ const seconds = (key: string) =>
 const WORK_MIN_FREE_MIB = 640;
 const MIB = 1024 * 1024;
 
+/** Free space /work needs, beyond the input's size, before a plate is moved: the worker's copy and Orca's second run. */
+const MOVE_COPY_ROOM_BYTES = 128 * MIB;
+/** The move worker's file-size limit beyond the input's size: room for the copy's rewritten parts. */
+const MOVE_FILE_MARGIN_BYTES = 64 * MIB;
+
 const envSchema = z.object({
   PORT: z
     .string()
@@ -220,12 +270,17 @@ const envSchema = z.object({
   OPENSCAD_BIN: z.string().min(1).default("/opt/openscad/AppRun"),
   OPENSCAD_DIR: z.string().min(1).default("/opt/openscad"),
   LANDRUN_BIN: z.string().min(1).default("/usr/local/bin/landrun"),
+  CHOOM_BIN: z.string().min(1).default("/usr/bin/choom"),
   PRLIMIT_BIN: z.string().min(1).default("/usr/bin/prlimit"),
   SANDBOX_PROBE: z.string().min(1).default("/opt/platehouse/sandbox-probe.stl"),
   STEP_WORKER: z
     .string()
     .min(1)
     .default(fileURLToPath(new URL("./step.js", import.meta.url))),
+  MOVE_WORKER: z
+    .string()
+    .min(1)
+    .default(fileURLToPath(new URL("./move.js", import.meta.url))),
   SLICE_PLATE_SECONDS: seconds("SLICE_PLATE_SECONDS").default(120),
   SLICE_TIMEOUT_SECONDS: seconds("SLICE_TIMEOUT_SECONDS").optional(),
   SCAD_TIMEOUT_SECONDS: seconds("SCAD_TIMEOUT_SECONDS").default(120),
@@ -351,7 +406,11 @@ export function loadConfig(
       `the folder of the Node that runs the slicer (two levels above its binary) ${nodeProblem}`,
     );
   }
-  if (!resolve(e.ORCA_BIN).startsWith(`${resolve(e.ORCA_DIR)}/`)) {
+  // By real path too: a link inside ORCA_DIR must not lead to a file outside it.
+  if (
+    !resolve(e.ORCA_BIN).startsWith(`${resolve(e.ORCA_DIR)}/`) ||
+    !realFolder(e.ORCA_BIN).startsWith(`${realFolder(e.ORCA_DIR)}/`)
+  ) {
     issues.push("ORCA_BIN: must be inside ORCA_DIR");
   }
   if (issues.length > 0) {
@@ -367,9 +426,11 @@ export function loadConfig(
     openscadBin: e.OPENSCAD_BIN,
     openscadDir: e.OPENSCAD_DIR,
     landrunBin: e.LANDRUN_BIN,
+    choomBin: e.CHOOM_BIN,
     prlimitBin: e.PRLIMIT_BIN,
     sandboxProbe: e.SANDBOX_PROBE,
     stepWorker: e.STEP_WORKER,
+    moveWorker: e.MOVE_WORKER,
     nodeDir,
     appDir: e.APP_DIR,
     slicePlateSeconds: e.SLICE_PLATE_SECONDS,
@@ -381,7 +442,7 @@ export function loadConfig(
     workMinFreeBytes: e.WORK_MIN_FREE_MIB * MIB,
     allowUnsandboxed: e.SLICER_ALLOW_UNSANDBOXED === "true",
     limits: LIMITS,
-    reapOrphans: runsUnderTini(),
+    reapLeftBehind: runsUnderTini(),
   };
 }
 
@@ -524,17 +585,20 @@ export function createSlicer(config: SlicerConfig): Slicer {
   const running = new Set<() => void>();
   // The heavy-job lock: the job holding it, or null.
   let holder: Job | null = null;
+  let closed = false;
 
   const track = (): Tracker => {
     let current: (() => void) | null = null;
-    // Once killNow has run, the job is over: a program registered after it
-    // is killed at once, so nothing starts outside the lock.
+    // Once killNow has run, the job is over, and once close() has run the
+    // server is: a program registered after either is killed at once, so
+    // nothing starts outside the lock, and a self-test render that starts
+    // after the kill pass of close() does not run to its time cap.
     let over = false;
     const set = (kill: (() => void) | null) => {
       if (current) running.delete(current);
       current = null;
       if (!kill) return;
-      if (over) {
+      if (over || closed) {
         kill();
         return;
       }
@@ -639,14 +703,14 @@ export function createSlicer(config: SlicerConfig): Slicer {
     return dir;
   };
 
-  const reap = config.reap ?? (config.reapOrphans ? () => reapLeftovers() : null);
+  const reap = config.reap ?? (config.reapLeftBehind ? () => reapLeftovers() : null);
 
   /**
    * Kills the processes left behind (reap), when the clean-up is on, and
    * logs what it killed. Run only by a job's release(), while that job
    * still holds the lock.
    */
-  const reapLeftBehind = (): void => {
+  const reapAfterJob = (): void => {
     if (!reap) return;
     const reaped = reap();
     if (reaped.length > 0) {
@@ -679,7 +743,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
           // A program that called setsid() left the group killNow kills and
           // was re-parented to tini; nothing of the job may outlive it, or a
           // sleeping process holds /work files open until a restart.
-          reapLeftBehind();
+          reapAfterJob();
           if (dir) removeJobDir(dir);
           if (holder === job) sweepJobDirs(dir);
         } finally {
@@ -724,12 +788,24 @@ export function createSlicer(config: SlicerConfig): Slicer {
     allowUnsandboxed: config.allowUnsandboxed,
   };
   const retry = config.sandboxRetry ?? SANDBOX_RETRY;
-  let closed = false;
-  let retryTimer: NodeJS.Timeout | null = null;
+  const retryAfter = config.sandboxRetryTimer ?? defaultSandboxRetryTimer;
+  let retryTimer: { cancel(): void } | null = null;
   let checkFailures = 0;
   let sandboxCheck: Promise<void> = Promise.resolve();
 
+  // The kernel cause of an old_kernel; null otherwise. Health shows it only on ?kernel=1.
+  let kernelCauseOfOff: KernelCause | null = null;
+
   const sandboxState = (): SandboxState => ({ ...sandbox });
+
+  /** Adds the kernel cause on ?kernel=1, to the off state of an old_kernel only. */
+  const withKernelCause = (state: SandboxState, url: URL): SandboxState =>
+    url.searchParams.get("kernel") === "1" &&
+    state.state === "off" &&
+    state.reason === "old_kernel" &&
+    kernelCauseOfOff !== null
+      ? { ...state, kernel: kernelCauseOfOff }
+      : state;
 
   const sandboxOff = (): SandboxOffBody => ({
     error: "sandbox_off",
@@ -769,22 +845,23 @@ export function createSlicer(config: SlicerConfig): Slicer {
   const failedCheck = (detail: string): SandboxCheck => ({
     ok: false,
     reason: "check_failed",
+    kernel: null,
     detail,
   });
 
   const scheduleSandboxCheck = (delayMs: number): void => {
     if (closed) return;
-    retryTimer = setTimeout(() => {
+    retryTimer = retryAfter(() => {
       retryTimer = null;
       startSandboxCheck();
     }, delayMs);
-    retryTimer.unref();
   };
 
   const recordSandboxCheck = (result: SandboxCheck): void => {
     log(`sandbox self-test: ${result.ok ? "ok" : "FAILED"}: ${result.detail}`);
     if (result.ok) {
       sandbox = { ...sandbox, state: "on", reason: null, detail: null };
+      kernelCauseOfOff = null;
       return;
     }
     sandbox = {
@@ -793,6 +870,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
       reason: result.reason ?? "check_failed",
       detail: result.detail,
     };
+    kernelCauseOfOff = result.reason === "old_kernel" ? result.kernel : null;
     // An old kernel stays old until a restart; anything else may pass later.
     if (result.reason !== "old_kernel") {
       checkFailures += 1;
@@ -803,9 +881,13 @@ export function createSlicer(config: SlicerConfig): Slicer {
   const runSandboxCheck = async (): Promise<void> => {
     if (closed) return;
     let job: Job | null = null;
+    // Another job's folder, beside the check's own, that the check may not
+    // read; "" until it is made.
+    let siblingDir = "";
     let result: SandboxCheck | null = null;
     try {
       job = takeJob();
+      if (job) siblingDir = jobDir();
     } catch (err) {
       result = failedCheck(
         `the self-test could not start: ${err instanceof Error ? err.message : String(err)}`,
@@ -815,7 +897,16 @@ export function createSlicer(config: SlicerConfig): Slicer {
       // A retry that falls due while a job runs waits for it, shortly.
       if (!job) return scheduleSandboxCheck(retry.busyMs);
       try {
-        result = await sandboxSelfTest(config, job.dir, config.sandboxProbe, job.track);
+        result = await sandboxSelfTest(
+          config,
+          job.dir,
+          {
+            probe: config.sandboxProbe,
+            siblingDir,
+            kernelInfo: config.kernelInfo ?? readKernelInfo,
+          },
+          job.track,
+        );
       } catch (err) {
         result = failedCheck(
           `the self-test could not run: ${err instanceof Error ? err.message : String(err)}`,
@@ -826,6 +917,8 @@ export function createSlicer(config: SlicerConfig): Slicer {
       // A check cut short by close() says nothing about the sandbox.
       if (!closed) recordSandboxCheck(result);
     } finally {
+      // removeJobDir never throws, so the lock is always freed after it.
+      if (siblingDir) removeJobDir(siblingDir);
       job?.release();
     }
   };
@@ -842,6 +935,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
     const query = slicerContract.sliceQuery.safeParse({
       printer: url.searchParams.get("printer") ?? undefined,
       plate: url.searchParams.get("plate") ?? undefined,
+      move: url.searchParams.get("move") ?? undefined,
     });
     if (!query.success) {
       return refuseEarly(res, 400, {
@@ -849,7 +943,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
         message: query.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
       });
     }
-    const { printer, plate } = query.data;
+    const { printer, plate, move } = query.data;
     const machineFile = menu.has(printer) ? profiles.machineFile(printer) : null;
     if (!machineFile) {
       return refuseEarly(res, 400, { error: "bad_request", message: "unknown printer" });
@@ -892,59 +986,200 @@ export function createSlicer(config: SlicerConfig): Slicer {
 
       const slots = [...project.projectFilaments].sort((a, b) => a.slot - b.slot);
       const picks = slots.map((f) => profiles.filamentFor(printer, f.type));
-      const outDir = join(box, "out");
-      const timeFile = join(dir, "time.txt");
-      const args = orcaArgs({
+      const ctx = {
+        orcaVersion: config.orcaVersion,
         plate,
-        mstpp: config.slicePlateSeconds,
-        dataDir: join(box, "data"),
-        outDir,
-        machineFile,
-        filamentFiles: picks.map((p) => p?.file ?? ""),
-        input,
-      });
-      // prlimit, then GNU time, outside the sandbox so it can write its
+        printer,
+        process: project.processName ?? null,
+        filamentProfiles: picks.map((p) => p?.profile ?? null),
+        projectFilaments: slots.map((f) => ({ slot: f.slot, type: f.type, colour: f.colour })),
+        timeoutSeconds: config.sliceTimeoutSeconds,
+      };
+      // choom, then prlimit, then GNU time, outside the sandbox so it can write its
       // report to the job folder, then landrun with Orca's rules, then Orca
-      // (prlimitCommand). Unsandboxed, landrun is left out. Orca's
+      // (oomFirst, prlimitCommand). Unsandboxed, landrun is left out. Orca's
       // environment (its rules' env: scratchEnv plus its launcher's) is
       // what landrun passes it, and what it inherits without landrun.
-      // prlimit and GNU time see its LD_LIBRARY_PATH too: both link glibc,
-      // which the AppImage never bundles (Orca's appimage_lib_policy.sh),
-      // and prlimit also util-linux's libsmartcols; landrun is static.
+      // choom, prlimit and GNU time see its LD_LIBRARY_PATH too: all link
+      // glibc, which the AppImage never bundles (Orca's
+      // appimage_lib_policy.sh), and prlimit also util-linux's
+      // libsmartcols; landrun is static.
       const rules = sandboxRules("orca", sandboxPaths(config, box));
-      const command = prlimitCommand({
-        program: "orca",
-        timeoutSeconds: config.sliceTimeoutSeconds,
-        outside: [config.timeBin, "-v", "-o", timeFile],
-        landrun: gate === "run" ? { bin: config.landrunBin, rules } : null,
-        command: [config.orcaBin, ...args],
-      });
-      const run = await runGroup(config.prlimitBin, command, {
-        cwd: box,
-        env: rules.env,
-        timeoutMs: config.sliceTimeoutSeconds * 1000,
-        track: job.track,
-      });
-      let result = sliceOutcome(
-        {
-          orcaVersion: config.orcaVersion,
+      const runOrca = async (o: {
+        input: string;
+        outDir: string;
+        timeFile: string;
+        timeoutMs: number;
+      }) => {
+        const args = orcaArgs({
           plate,
-          printer,
-          process: project.processName ?? null,
-          filamentProfiles: picks.map((p) => p?.profile ?? null),
-          projectFilaments: slots.map((f) => ({ slot: f.slot, type: f.type, colour: f.colour })),
-          timeoutSeconds: config.sliceTimeoutSeconds,
-        },
-        run,
-        { outDir, timeFile },
-      );
-      // A clean -50 on a plate that has objects: they sit off this printer's
-      // bed (a project laid out for a bigger one), so say the plate is too big.
+          mstpp: config.slicePlateSeconds,
+          dataDir: join(box, "data"),
+          outDir: o.outDir,
+          machineFile,
+          filamentFiles: picks.map((p) => p?.file ?? ""),
+          input: o.input,
+        });
+        const { bin, args: command } = oomFirst(
+          config,
+          prlimitCommand({
+            program: "orca",
+            timeoutSeconds: Math.ceil(o.timeoutMs / 1000),
+            outside: [config.timeBin, "-v", "-o", o.timeFile],
+            landrun: gate === "run" ? { bin: config.landrunBin, rules } : null,
+            command: [config.orcaBin, ...args],
+          }),
+        );
+        const run = await runGroup(bin, command, {
+          cwd: box,
+          env: rules.env,
+          timeoutMs: o.timeoutMs,
+          track: job.track,
+        });
+        const result = sliceOutcome(ctx, run, { outDir: o.outDir, timeFile: o.timeFile });
+        return { run, result };
+      };
+      // One deadline for the whole request: the moved copy's run gets what is left.
+      const deadline = Date.now() + config.sliceTimeoutSeconds * 1000;
+      const first = await runOrca({
+        input,
+        outDir: join(box, "out"),
+        timeFile: join(dir, "time.txt"),
+        timeoutMs: config.sliceTimeoutSeconds * 1000,
+      });
+      let { run } = first;
+      let result: SliceResult = first.result;
+      // A clean -50 on a plate that has objects: they are wider or deeper than
+      // this printer's bed, or (seen with some multi-colour plates) Orca refused
+      // a plate that fits, so say the plate is too big.
+      // When the caller asked (move=1), the plate is first moved to the middle
+      // of the bed by the sandboxed worker and the moved copy sliced.
       if (
         isCleanOffBed(result, run) &&
         (project.plates.find((p) => p.index === plate)?.objectCount ?? 0) > 0
       ) {
-        result = bedTooSmall(result);
+        if (!move) {
+          result = bedTooSmall(result);
+        } else {
+          const refusal = result;
+          const mlog = (text: string) => log(`move plate ${plate} on ${printer}: ${text}`);
+          const timeout = () =>
+            sliceOutcome(
+              ctx,
+              {
+                code: null,
+                signal: null,
+                timedOut: true,
+                wallMs: run.wallMs,
+                stdoutTail: "",
+                stderrTail: "",
+              },
+              { outDir: join(box, "out"), timeFile: join(dir, "time.txt") },
+            );
+          // Every way a plate is not moved answers the first run's refusal with
+          // the reason. The detail of a failure is the worker's or the file
+          // system's own words, so it goes to the log and not to the caller.
+          const notMoved = (why: NotMovedReason, detail?: string) => {
+            mlog(`not moved (${why})${detail ? `: ${detail}` : ""}`);
+            return bedTooSmall(refusal, NOT_MOVED[why]);
+          };
+          const outcome = await (async (): Promise<SliceResult | null> => {
+            if (gate !== "run") return notMoved("sandbox_off");
+            if (res.destroyed) return null;
+            const left = deadline - Date.now();
+            if (left <= 0) return timeout();
+            const bed = profiles.bed(printer);
+            if (!bed?.rect) return notMoved("bed_shape");
+            // Orca's sandbox may write its own folder, input.3mf included. The
+            // input is taken out of it, to a file only the server can write,
+            // and must still be one plain file with no other name.
+            const moveInput = join(dir, "move-input.3mf");
+            let size: number;
+            try {
+              renameSync(input, moveInput);
+              const stat = lstatSync(moveInput);
+              if (!stat.isFile() || stat.nlink !== 1) {
+                return notMoved("failed", "the input is not one plain file");
+              }
+              size = stat.size;
+            } catch (err) {
+              return notMoved("failed", err instanceof Error ? err.message : String(err));
+            }
+            const free = workFreeBytes();
+            if (free === null || free < size + MOVE_COPY_ROOM_BYTES) return notMoved("no_space");
+            const moveDir = join(dir, "move");
+            let worker: Awaited<ReturnType<typeof runMoveWorker>>;
+            try {
+              mkdirSync(moveDir);
+              const leftNow = deadline - Date.now();
+              if (leftNow <= 0) return timeout();
+              worker = await runMoveWorker(
+                {
+                  ...config,
+                  worker: config.moveWorker,
+                  input: moveInput,
+                  plate,
+                  bed,
+                  timeoutMs: leftNow,
+                  fileSizeBytes: size + MOVE_FILE_MARGIN_BYTES,
+                },
+                moveDir,
+                job.track,
+              );
+            } catch (err) {
+              return notMoved("failed", err instanceof Error ? err.message : String(err));
+            }
+            if (worker.kind === "timedOut") return timeout();
+            if (worker.kind === "failed") return notMoved("failed", worker.detail);
+            if (!worker.result.moved) return notMoved(worker.result.why);
+            mlog(`moved by ${worker.result.dx.toFixed(1)}, ${worker.result.dy.toFixed(1)} mm`);
+            // The worker's copy must be one plain file, before and after it is
+            // taken into Orca's folder, where Orca's sandbox could swap it.
+            const movedInput = join(box, "input-moved.3mf");
+            try {
+              if (!lstatSync(join(moveDir, MOVE_COPY_FILE)).isFile())
+                return notMoved("failed", "the copy is not a file");
+              renameSync(join(moveDir, MOVE_COPY_FILE), movedInput);
+              if (!lstatSync(movedInput).isFile()) {
+                rmSync(movedInput, { force: true });
+                return notMoved("failed", "the copy is not a file");
+              }
+            } catch (err) {
+              return notMoved("failed", err instanceof Error ? err.message : String(err));
+            }
+            if (res.destroyed) return null;
+            const left2 = deadline - Date.now();
+            if (left2 <= 0) return timeout();
+            const outMoved = join(box, "out-moved");
+            // Orca's sandbox may have put something there during the first run.
+            try {
+              mkdirSync(outMoved);
+            } catch (err) {
+              return notMoved("failed", err instanceof Error ? err.message : String(err));
+            }
+            const second = await runOrca({
+              input: movedInput,
+              outDir: outMoved,
+              timeFile: join(dir, "time-moved.txt"),
+              timeoutMs: left2,
+            });
+            run = second.run;
+            if (second.result.status === "ok") return { ...second.result, moved: true };
+            // A -52 says the plate is partly off the bed; say it was moved first.
+            if (second.result.status === "failed" && second.result.code === -52) {
+              return {
+                ...second.result,
+                detail: cut(`${MOVED_STILL_REFUSED} ${second.result.detail}`),
+              };
+            }
+            if (isCleanOffBed(second.result, second.run)) {
+              return bedTooSmall(second.result, MOVED_STILL_REFUSED);
+            }
+            return second.result;
+          })();
+          if (outcome === null) return;
+          result = outcome;
+        }
       }
       log(
         `slice plate ${plate} on ${printer}: ${result.status === "ok" ? `ok ${result.timeSeconds} s ${result.weightGrams} g` : `${result.reason} (${result.code})`} in ${run.wallMs} ms`,
@@ -1017,7 +1252,8 @@ export function createSlicer(config: SlicerConfig): Slicer {
           orca: config.orcaVersion,
           openscad: config.openscadVersion,
           busy: holder !== null,
-          sandbox: sandboxState(),
+          canMove: true,
+          sandbox: withKernelCause(sandboxState(), url),
           timeouts: {
             sliceSeconds: config.sliceTimeoutSeconds,
             scadSeconds: config.scadTimeoutSeconds,
@@ -1117,7 +1353,7 @@ export function createSlicer(config: SlicerConfig): Slicer {
     server,
     close: async () => {
       closed = true;
-      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer?.cancel();
       retryTimer = null;
       for (const kill of running) kill();
       running.clear();
@@ -1137,8 +1373,8 @@ export function createSlicer(config: SlicerConfig): Slicer {
  * 1, the image's own entrypoint; an init added in front of it (Compose's
  * init: true, docker run --init) turns it off.
  */
-export function reapOffNotice(config: Pick<SlicerConfig, "reapOrphans">): string | null {
-  if (config.reapOrphans) return null;
+export function reapOffNotice(config: Pick<SlicerConfig, "reapLeftBehind">): string | null {
+  if (config.reapLeftBehind) return null;
   return "the clean-up of processes left behind by a job is off: the server is not running under tini as PID 1, the image's own entrypoint";
 }
 

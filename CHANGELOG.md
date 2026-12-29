@@ -4,6 +4,73 @@ All notable changes to Platehouse are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-28
+
+**Before you upgrade**
+
+- Importer: `--allow-redirect-host` (and `MANYFOLD_ALLOW_REDIRECT_HOSTS`) without a port now means port 443 only. If your object store listens on another port, add it: write `minio.lan:9000`, not `minio.lan` ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+
+### Added
+
+- Each release now gets a GitHub Release page. Once both images of a release are published, a workflow opens a draft with the images, their digests and the changelog links filled in, and the maintainer completes and publishes it ([#496](https://github.com/jonathanmcohen/platehouse/issues/496)).
+- A plate laid out for a bigger printer is now estimated on your printer when its objects fit there. Platehouse moves them to the middle of your bed for the estimate (your file is not changed) and says so beside the numbers. A plate whose objects still do not fit says the plate is too big, as before. Plates refused as too big in 0.1.1 are tried again once after the upgrade ([#489](https://github.com/jonathanmcohen/platehouse/issues/489)).
+
+### Changed
+
+- The docs site now publishes when a release is tagged, so it describes the latest release and not unreleased work. A docs fix between releases is published by hand ([#499](https://github.com/jonathanmcohen/platehouse/issues/499)).
+- The weekly base image update checks the signature on Node's checksum list against the Node release keys before it proposes a new Node version ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- Interrupted downloads can be resumed: file downloads, slicer links, pictures and the API's file download (`GET /api/v1/files/{id}/content`) answer requests for part of a file. The API reference documents the new answers ([#463](https://github.com/jonathanmcohen/platehouse/issues/463)).
+- Empty trash answers at once and deletes the models in the background. The Trash page shows them as being deleted until they are gone. A model can no longer be restored once Empty trash is confirmed ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- When the slicer runs out of memory, the kernel now stops the render, slice or conversion, not the slicer itself ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
+- When the slicer's sandbox is off because of the kernel, Activity now says which cause it is: a kernel older than Linux 6.12, Landlock turned off in the kernel or blocked by the container runtime, or a 6.12 kernel without the 2025 Landlock fix. Pictures, renders and estimates turned off for this reason now say the kernel does not offer the sandbox they need, and point to Activity ([#498](https://github.com/jonathanmcohen/platehouse/issues/498)).
+- The slicer image moves to OrcaSlicer 2.5.5. Since 2.5.3, OrcaSlicer places a plate laid out for a bigger printer on your bed itself and no longer leaves out objects that sat off the bed ([#520](https://github.com/jonathanmcohen/platehouse/issues/520)).
+- A crafted .3mf plate now stops sooner when opened in 3D, so it holds up other 3D views for a few seconds instead of up to half a minute. Real projects, including big multi-plate ones, are not affected ([#504](https://github.com/jonathanmcohen/platehouse/issues/504)).
+- The upload dialog now keeps Tab and Shift+Tab inside it, like the other dialogs ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- More tags no longer announces "expanded" or "collapsed"; its label already says which ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- The server's render code and its inbox watcher are split into smaller files, and their design notes moved to a README beside the code. Nothing they do changes ([#419](https://github.com/jonathanmcohen/platehouse/issues/419), [#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- Sign out everywhere's second box has a short label, with its warning as a note beside the box, and the text of both boxes wraps beside them when zoomed in. A refused sign-out says that no session was ended and no API token was revoked, and takes focus; Cancel puts focus back on that person's Sign out button. Each confirmation dialog is described by its message, so a screen reader reads it on opening ([#513](https://github.com/jonathanmcohen/platehouse/issues/513)).
+
+### Fixed
+
+- The wait shown for each printer on My printers, and after saving the list, no longer counts slicer work that will never run: a second job for the plate being sliced now, or a job left over for a plate that was already estimated. It could read one or more plates too high ([#490](https://github.com/jonathanmcohen/platehouse/issues/490)).
+- The API reference said derivedStatus is the preview render of a STEP file. It is the conversion to a mesh; the preview picture is previewStatus ([#501](https://github.com/jonathanmcohen/platehouse/issues/501)).
+- The docs now cover more cases ([#498](https://github.com/jonathanmcohen/platehouse/issues/498)):
+  - on Docker Engine older than 26.0.0, other than the 25.0.5 and 23.0.11 patch releases (24.x has no fix), the slicer can still look up outside names when the host uses a local resolver;
+  - the sandbox can be off on Linux 6.12 or newer, when Landlock is turned off, Docker blocks it, or the kernel lacks its 2025 Landlock fix (6.12 before 6.12.24, 6.13 before 6.13.12, 6.14 before 6.14.3);
+  - how to tell which, from the slicer's log.
+- A server whose web build is replaced while it runs (a rebuilt or bind-mounted build) serves the new pages without a restart ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- Putting a file back under an imported file's name in the inbox checks that the file it copies is the one it found, so a file swapped in at that moment is not copied ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- An estimate or STEP preview queued while the slicer was unreachable could be failed by the job queue while it was still slicing ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
+- Trying a refused render again could re-queue a file in a model being deleted, or overwrite a file that had since rendered ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
+- Activity shows the slicer's sandbox state as part of the slicer's details ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
+- Queueing estimates for a whole library no longer leaves waiting estimates with no job, or sends a second job for one, when the server stops or two passes overlap ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
+- Saving My printers no longer fails after the list was saved when the job that queues the new printer's plates cannot be sent; the next check, within 10 minutes, queues them ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
+- The wait shown after adding a printer counts the work already queued ahead of it ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
+- The MakerWorld description upgrade stops with time to spare when a lock renewal fails and the next one hangs, instead of only once the lock has run out ([#482](https://github.com/jonathanmcohen/platehouse/issues/482)).
+- When an import stops because the Manyfold token cannot be renewed, the report now lists the files already uploaded for the model it stopped on ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+- A .3mf plate's 3D view now finds model parts whose names use non-ASCII characters, percent-encoding or different letter case, as written by tools other than Bambu Studio ([#492](https://github.com/jonathanmcohen/platehouse/issues/492)).
+- A page that fails to show now says so, with Reload and a link to the library, instead of leaving a blank window. The sidebar and any uploads in progress keep working, and choosing a page in the sidebar, the same one included, tries again ([#492](https://github.com/jonathanmcohen/platehouse/issues/492), [#535](https://github.com/jonathanmcohen/platehouse/issues/535)).
+- The upload summary is now announced for files that resumed by themselves after the connection came back ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- If the library cannot be refreshed after an upload or a bulk action, the cards stay on screen with a message and Try again, so keyboard focus is not lost ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- Empty trash's confirmation says "on every page" only when the trash has more than one page ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- In the trash, a page change that fails now puts focus on the error, and a page past the end no longer flashes "Loading the trash." ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- French and Spanish: the queued-estimate message reads "pour le plateau 2" and "para la placa 2" ([#487](https://github.com/jonathanmcohen/platehouse/issues/487)).
+- A storage server that sends part of a file short, or longer than it said, now stops the MakerWorld description upgrade as an outage, to be tried again later, instead of skipping the file ([#511](https://github.com/jonathanmcohen/platehouse/issues/511)).
+- Empty trash answers that it is emptying even when the server cannot read the time right after queueing it, instead of reporting an error ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- A Trash page opened while Empty trash was running now ends with "Empty trash has finished." instead of a count of only the models it saw go, which could be far fewer than were deleted. Choosing Empty trash again while the first one still runs, on the page that started it, now ends with a count of every model the two deleted ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- While Empty trash runs, the Trash page keeps saying so after a restore or a page change, until the job ends. Keyboard focus no longer falls to the page when a page that failed to load comes back, or when the page link that has focus goes because the trash now has fewer pages ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- When the Trash page cannot load or refresh its list, a screen reader now announces it ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- Focus no longer falls to the page when the library's Try again ends signed out or finds the library empty, or when the upload dialog closes over a page that failed to show ([#533](https://github.com/jonathanmcohen/platehouse/issues/533)).
+- Spanish and French: the messages for a sandbox that is off translate "sandbox", and Spanish says "kernel" and "motor de contenedores" throughout ([#517](https://github.com/jonathanmcohen/platehouse/issues/517)).
+
+### Security
+
+- Sign out everywhere can also revoke the API tokens made before Platehouse 0.1.1, whose maker is unknown, with a second box in its dialog. Ticking it needs a sign-in from the last 5 minutes, also when signing yourself out, because those tokens may be anyone's. Cutting someone off no longer needs a hand step for them.
+- The slicer reads OrcaSlicer's results in a way a leftover process cannot redirect ([#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
+- The slicer's start-up check now also proves that a render cannot read another job's folder or the slicer's process information, and the STEP converter may run only the system libraries it needs ([#492](https://github.com/jonathanmcohen/platehouse/issues/492), [#480](https://github.com/jonathanmcohen/platehouse/issues/480)).
+- The importer's `--allow-redirect-host` now allows a host on one port only: `host:port`, or 443 when no port is given. It refuses loopback, link-local and unspecified addresses, wildcards, brackets around a name, and several hosts in one flag. If you allowed an object store on another port, add the port, for example `--allow-redirect-host minio.lan:9000` ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+- The importer treats a redirect to the bare name `home.arpa` as private, like names ending in `.home.arpa` ([#484](https://github.com/jonathanmcohen/platehouse/issues/484)).
+
 ## [0.1.1] - 2026-11-24
 
 **Before you upgrade**

@@ -3,6 +3,7 @@
 import { describe, expect, test } from "vitest";
 import {
   CONTRACT_VERSION,
+  KERNEL_CAUSES,
   LIMITS,
   REASONS,
   type SliceResult,
@@ -114,6 +115,50 @@ describe("slicer contract v2", () => {
     }
     const off = { state: "off", reason: "check_failed", detail: "x", allowUnsandboxed: true };
     expect(slicerContract.health.safeParse({ ...HEALTH, sandbox: off }).success).toBe(true);
+  });
+
+  test("health takes a kernel cause on the off/old_kernel state, and without one", () => {
+    const off = {
+      state: "off",
+      reason: "old_kernel",
+      detail: "the kernel is too old",
+      allowUnsandboxed: false,
+    };
+    const withCause = { ...off, kernel: "landlock_off" };
+    expect(slicerContract.health.parse({ ...HEALTH, sandbox: withCause }).sandbox).toEqual(
+      withCause,
+    );
+    expect(slicerContract.health.parse({ ...HEALTH, sandbox: off }).sandbox).toEqual(off);
+  });
+
+  test("health refuses a kernel cause on the on and checking states and an unknown cause", () => {
+    for (const state of ["checking", "on"]) {
+      const sandbox = {
+        state,
+        reason: null,
+        detail: null,
+        allowUnsandboxed: false,
+        kernel: "too_old",
+      };
+      expect(slicerContract.health.safeParse({ ...HEALTH, sandbox }).success, state).toBe(false);
+    }
+    const off = {
+      state: "off",
+      reason: "old_kernel",
+      detail: "x",
+      allowUnsandboxed: false,
+      kernel: "nope",
+    };
+    expect(slicerContract.health.safeParse({ ...HEALTH, sandbox: off }).success).toBe(false);
+  });
+
+  test("KERNEL_CAUSES lists the four causes in order", () => {
+    expect([...KERNEL_CAUSES]).toEqual([
+      "too_old",
+      "landlock_off",
+      "landlock_fix_missing",
+      "unknown",
+    ]);
   });
 
   test("health timeouts are positive whole seconds", () => {
@@ -305,6 +350,59 @@ describe("slicer contract v2", () => {
     }
     expect(q.safeParse({ printer: "", plate: "1" }).success).toBe(false);
     expect(q.safeParse({ plate: "1" }).success).toBe(false);
+  });
+
+  test("the slice query takes move=1 and nothing else for move", () => {
+    const q = slicerContract.sliceQuery;
+    expect(q.parse({ printer: "x", plate: "2", move: "1" })).toEqual({
+      printer: "x",
+      plate: 2,
+      move: "1",
+    });
+    const without = q.parse({ printer: "x", plate: "2" });
+    expect(without).toEqual({ printer: "x", plate: 2 });
+    expect("move" in without).toBe(false);
+    for (const move of ["0", "true", ""]) {
+      expect(
+        q.safeParse({ printer: "x", plate: "2", move }).success,
+        `move ${JSON.stringify(move)}`,
+      ).toBe(false);
+    }
+  });
+
+  test("only an ok slice can say it moved, and only with true", () => {
+    const ok = {
+      contract: 2,
+      orca: "2.5.0",
+      plate: 1,
+      status: "ok",
+      printer: "Bambu Lab P1S 0.4 nozzle",
+      process: null,
+      filamentProfiles: [],
+      timeSeconds: 60,
+      weightGrams: 1,
+      filaments: [],
+      wallMs: 10,
+      peakRssBytes: 10,
+    };
+    expect(slicerContract.sliceResult.parse({ ...ok, moved: true })).toEqual({
+      ...ok,
+      moved: true,
+    });
+    expect(slicerContract.sliceResult.safeParse(ok).success).toBe(true);
+    expect(slicerContract.sliceResult.safeParse({ ...ok, moved: false }).success).toBe(false);
+    expect(
+      slicerContract.sliceResult.safeParse({
+        contract: 2,
+        orca: "2.5.0",
+        plate: 1,
+        status: "failed",
+        code: -50,
+        reason: "bed_too_small",
+        detail: "",
+        moved: true,
+      }).success,
+    ).toBe(false);
   });
 
   test("error bodies are the contract's, plus bad_request and not_found", () => {

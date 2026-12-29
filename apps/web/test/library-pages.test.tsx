@@ -698,6 +698,257 @@ describe("reloads keep focus and place", () => {
     expect(document.activeElement).toBe(outside);
   });
 
+  test("a failed quiet reload keeps the cards and focus, and says so", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    const link = container.querySelector<HTMLAnchorElement>(".studio-grid a");
+    link?.focus();
+    expect(document.activeElement).toBe(link);
+
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+
+    expect(cardNames()).toHaveLength(10);
+    expect(document.activeElement).toBe(link);
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain(
+      "The library could not be refreshed right now. What is shown may be out of date.",
+    );
+    expect(
+      [...(alert?.querySelectorAll("button") ?? [])].some((b) => /try again/i.test(b.textContent)),
+    ).toBe(true);
+  });
+
+  test("Try again on the notice reloads quietly and puts focus on the count", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/refreshed/i);
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toMatch(/try again/i);
+
+    failPages = new Set();
+    let sawLoading = false;
+    const watcher = new MutationObserver(() => {
+      if (/loading/i.test(container.textContent)) sawLoading = true;
+    });
+    watcher.observe(container, { childList: true, subtree: true, characterData: true });
+    retry?.focus();
+    await click(retry);
+    watcher.disconnect();
+
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(cardNames()).toHaveLength(10);
+    expect(sawLoading).toBe(false);
+    expect(document.activeElement?.id).toBe("ph-library-count");
+  });
+
+  test("a Try again on the notice that fails again says the notice again", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const before = container.querySelector('[role="alert"] p');
+    expect(before?.textContent).toMatch(/refreshed/i);
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toMatch(/try again/i);
+
+    const asked = libraryQueries().length;
+    retry?.focus();
+    await click(retry);
+
+    expect(libraryQueries().length).toBe(asked + 1);
+    const after = container.querySelector('[role="alert"] p');
+    expect(after).not.toBe(before);
+    expect(after?.textContent).toBe(before?.textContent);
+    expect(document.activeElement).toBe(retry);
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  });
+
+  test("a 401 on a quiet reload keeps the cards and says signed out, with no Try again", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "https://platehouse.test");
+      if (url.pathname === "/app/api/library") return json({ error: "unauthorized" }, 401);
+      return answer(input, init);
+    });
+
+    await act(async () => root.render(at(1)));
+    await settle();
+
+    expect(cardNames()).toHaveLength(10);
+    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/signed out/i);
+    expect(buttonNamed(/try again/i)).toBeUndefined();
+  });
+
+  test("a 401 on the notice's Try again puts focus on the signed-out sentence", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "https://platehouse.test");
+      if (url.pathname === "/app/api/library") return json({ error: "unauthorized" }, 401);
+      return answer(input, init);
+    });
+
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toMatch(/try again/i);
+    retry?.focus();
+    await click(retry);
+
+    const focused = document.activeElement as HTMLElement;
+    expect(focused.tagName).toBe("P");
+    expect(focused.closest('[role="alert"]')).not.toBeNull();
+    expect(focused.textContent).toBe("You are signed out. Reload the page to sign in again.");
+    expect(focused.tabIndex).toBe(-1);
+  });
+
+  test("a 401 on Try again leaves alone focus that moved meanwhile", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const answer = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "https://platehouse.test");
+      if (url.pathname !== "/app/api/library") return answer(input, init);
+      await gate;
+      return json({ error: "unauthorized" }, 401);
+    });
+
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    retry?.focus();
+    await click(retry);
+    const link = container.querySelector<HTMLAnchorElement>(".studio-grid a");
+    expect(link).not.toBeNull();
+    link?.focus();
+    release();
+    await settle();
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/signed out/i);
+    expect(document.activeElement).toBe(link);
+  });
+
+  test("Try again on an empty library puts focus on the heading", async () => {
+    stubServer(cards(0));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(retry?.textContent).toMatch(/try again/i);
+
+    failPages = new Set();
+    retry?.focus();
+    await click(retry);
+
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    const heading = container.querySelector("h1");
+    expect(document.activeElement).toBe(heading);
+    expect(heading?.tabIndex).toBe(-1);
+  });
+
+  test("a page change after a failed Try again goes to the count, never the heading", async () => {
+    stubServer(cards(171));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    retry?.focus();
+    await click(retry);
+    expect(document.activeElement).toBe(retry);
+
+    const answer = globalThis.fetch;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal("fetch", (...args: Parameters<typeof fetch>) => gate.then(() => answer(...args)));
+    const next = pagerLink("Page 2");
+    next?.focus();
+    await click(next);
+    expect(container.textContent).toMatch(/loading/i);
+    expect(document.activeElement).not.toBe(container.querySelector("h1"));
+
+    release();
+    await settle();
+    expect(cardNames()[0]).toBe("Model 049");
+    expect(document.activeElement?.id).toBe("ph-library-count");
+  });
+
+  test("Back from a card after a failed Try again does not put focus on the heading", async () => {
+    stubServer(cards(171));
+    const onPageTwo = (refreshKey: number) => (
+      <MemoryRouter initialEntries={["/", "/?page=2"]} initialIndex={1}>
+        <Probe />
+        <Routes>
+          <Route path="/" element={<LibraryPage refreshKey={refreshKey} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await render(onPageTwo(0));
+    failPages = new Set([2]);
+    await act(async () => root.render(onPageTwo(1)));
+    await settle();
+    const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    retry?.focus();
+    await click(retry);
+    expect(document.activeElement).toBe(retry);
+
+    container.querySelector<HTMLAnchorElement>(".studio-grid a")?.focus();
+    await act(async () => navigate(-1));
+    await settle();
+    expect(cardNames()[0]).toBe("Model 001");
+    expect(document.activeElement).not.toBe(container.querySelector("h1"));
+  });
+
+  test("a later good quiet reload removes the notice", async () => {
+    stubServer(cards(10));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+
+    failPages = new Set();
+    await act(async () => root.render(at(2)));
+    await settle();
+
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(cardNames()).toHaveLength(10);
+  });
+
+  test("a failed page change shows the failed block, not the notice", async () => {
+    stubServer(cards(171));
+    await render(at(0));
+    failPages = new Set([1]);
+    await act(async () => root.render(at(1)));
+    await settle();
+    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/refreshed/i);
+
+    failPages = new Set([2]);
+    await click(pagerLink("Page 2"));
+
+    const alerts = container.querySelectorAll('[role="alert"]');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.textContent).toMatch(/could not be loaded/i);
+    expect(document.activeElement).toBe(alerts[0]?.querySelector("button"));
+  });
+
   test("a modifier click on a chip does not send focus to the count on a later reload", async () => {
     stubServer(cards(171));
     await render(at(0));

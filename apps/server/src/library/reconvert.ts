@@ -149,6 +149,14 @@ export type Decision =
 /** What a run did with one model's description, as counted in ReconvertResult. */
 export type Outcome = "changed" | "unchanged" | "kept" | "unreadable";
 
+/** The outcomes the re-conversion counts, which its totals hold. */
+export const RECONVERT_OUTCOMES: readonly Outcome[] = [
+  "changed",
+  "unchanged",
+  "kept",
+  "unreadable",
+];
+
 export interface ReconvertResult {
   /** Descriptions looked at. */
   checked: number;
@@ -170,10 +178,11 @@ export interface ReconvertStore {
    * Null, without running fn, while another run holds it. The lease is a
    * row that the run renews while fn goes and releases when it ends, however
    * it ends; one a dead server left runs out by itself. The signal fn is
-   * given aborts when the lease can no longer be shown to be held (taken
-   * over, two renewals in a row failed, or one renewal has hung past the
-   * lease's safe margin), and fn then stops, as it does for a stop. renewMs and leaseMs are for tests: how often to renew, how long
-   * a lease lasts.
+   * given aborts when the lease can no longer be shown to be held: when it
+   * is taken over, after two renewals in a row fail, or when a renewal is
+   * still unanswered (or not yet sent) at the lease's safe margin. fn then
+   * stops, as it does for a stop. renewMs and leaseMs are for tests: how
+   * often to renew, how long a lease lasts.
    */
   exclusive<T>(
     name: string,
@@ -188,7 +197,7 @@ export interface ReconvertStore {
    * Records the step finished with every count its runs made, and gives
    * those totals. A step already recorded keeps its record.
    */
-  finishStep(name: string): Promise<ReconvertResult>;
+  finishStep(name: string, outcomes: readonly Outcome[]): Promise<ReconvertResult>;
   /**
    * Models with a non-empty description not written by the current
    * converter, in id order, after the id given (null for the first page).
@@ -313,14 +322,23 @@ function objectRefused(err: unknown): boolean {
   );
 }
 
-/** S3 codes that refuse one request for one object, not the store as a whole. */
-const OBJECT_CODES: ReadonlySet<string> = new Set(["InvalidRange", "NoBody", "NoSuchKey"]);
+/**
+ * Codes that refuse one request for one object, not the store as a whole:
+ * S3's, and SizeMismatch, an object shorter than the size recorded for it.
+ */
+const OBJECT_CODES: ReadonlySet<string> = new Set([
+  "InvalidRange",
+  "NoBody",
+  "NoSuchKey",
+  "SizeMismatch",
+]);
 
 /**
  * Reads a stored .3mf's MakerWorld text from the object store with ranged
  * reads, each given the run's signal. A missing object, a range the store
- * refuses, a file that is not a readable zip, or any other failure that is
- * about the file is null; a file with no MakerWorld details gives no text.
+ * refuses, an object shorter than its record, a file that is not a readable
+ * zip, or any other failure that is about the file is null; a file with no
+ * MakerWorld details gives no text.
  * A store that cannot be reached (StoreUnavailable) or refuses for another
  * reason (any other StoreError) is SourceOutage, which stops the run until
  * the store is back. A read stopped by the signal stops the run too.
@@ -420,7 +438,11 @@ export function createDescriptionReconvert(deps: {
         for (;;) {
           const page = await deps.store.candidates(after, batch);
           for (const row of page) {
-            if (signal?.aborted || lost.aborted) return RECONVERT_PAUSED;
+            if (lost.aborted) {
+              log("platehouse: MakerWorld description re-conversion: lost its lease; stopping");
+              return RECONVERT_PAUSED;
+            }
+            if (signal?.aborted) return RECONVERT_PAUSED;
             const files = await deps.store.sourceFiles(row.modelId);
             let decision: Decision;
             try {
@@ -463,7 +485,7 @@ export function createDescriptionReconvert(deps: {
           if (page.length < batch) break;
           after = (page.at(-1) as StoredDescription).modelId;
         }
-        const result = await deps.store.finishStep(RECONVERT_STEP);
+        const result = await deps.store.finishStep(RECONVERT_STEP, RECONVERT_OUTCOMES);
         log(
           `platehouse: MakerWorld descriptions converted again with converter ${CONVERTER_VERSION}: ` +
             `${result.checked} checked, ${result.changed} changed, ${result.unchanged} already right, ` +

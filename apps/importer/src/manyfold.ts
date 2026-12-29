@@ -30,7 +30,12 @@
 //   that host is a private, loopback or link-local address (IPv4-mapped IPv6
 //   included) or a name with no dot or ending .localhost, .local,
 //   .home.arpa, .internal or .localdomain; names are not looked up for this
-//   (private-host.ts), unless the host was named with --allow-redirect-host. At most 3 redirects. Every redirect's query,
+//   (private-host.ts), unless the host and port were named with
+//   --allow-redirect-host. That flag takes host or host:port (no port means
+//   443; an IPv6 address with a port is bracketed), and a loopback,
+//   link-local or unspecified address cannot be allowed: the refusal says
+//   so and offers no flag to copy, as for a redirect that is not https.
+//   At most 3 redirects. Every redirect's query,
 //   one back to Manyfold's own host included, goes to the sensitive callback
 //   before the redirect is followed or refused, and each sensitive value of
 //   such a query (a signature, a credential, a session token) is handed to
@@ -57,7 +62,13 @@
 
 import { type IdleWatch, idleReason, idleWatch } from "./idle.js";
 import { fileNameFor, MAX_UPLOAD_BYTES } from "./plan.js";
-import { isPrivateHost } from "./private-host.js";
+import {
+  type AllowedHost,
+  allowedKey,
+  formatAllowedHost,
+  isPrivateHost,
+  parseAllowedHost,
+} from "./private-host.js";
 import { quoteBody } from "./redact.js";
 
 /** The media type of Manyfold's JSON API (v0). */
@@ -133,11 +144,13 @@ export interface ManyfoldOptions {
    */
   downloadTimeoutMs?: number;
   /**
-   * Hostnames (as normaliseAllowedHost writes them) a download redirect may
+   * Hosts and ports (as parseAllowedHost gives them) a download redirect may
    * go to even though they are private, for a Manyfold whose object store is
-   * on the same network. Every other redirect check still applies.
+   * on the same network. A redirect matches only when its host and its port
+   * (443 when it names none) both match. Every other redirect check still
+   * applies.
    */
-  allowRedirectHosts?: readonly string[];
+  allowRedirectHosts?: readonly AllowedHost[];
 }
 
 /** A download's idle limit when none is given: 2 minutes without a byte. */
@@ -296,7 +309,7 @@ export function createManyfold(options: ManyfoldOptions): Manyfold {
   const attempts = options.retries ?? 4;
   const timeoutMs = options.timeoutMs ?? 30_000;
   const downloadIdleMs = options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_IDLE_MS;
-  const allowedRedirectHosts = new Set(options.allowRedirectHosts ?? []);
+  const allowedRedirectHosts = new Set((options.allowRedirectHosts ?? []).map(formatAllowedHost));
   const now = options.now ?? Date.now;
   let token: string | null = null;
   let asked = false;
@@ -721,11 +734,28 @@ export function createManyfold(options: ManyfoldOptions): Manyfold {
         if (
           !sameHost &&
           isPrivateHost(next.hostname) &&
-          !allowedRedirectHosts.has(next.hostname.toLowerCase().replace(/\.+$/, ""))
+          !allowedRedirectHosts.has(allowedKey(next))
         ) {
+          // A suggestion to copy only when allowing it would let the
+          // redirect through: never for one that is not https, nor for a
+          // host the flag refuses.
+          const entry = parseAllowedHost(allowedKey(next));
+          let wayOut: string;
+          if (next.protocol !== "https:") {
+            wayOut = "only https redirects are followed";
+          } else if ("refused" in entry) {
+            wayOut =
+              entry.refused === "local"
+                ? "a loopback, link-local or unspecified address cannot be allowed"
+                : "this host cannot be allowed";
+          } else {
+            wayOut =
+              "if this is your object store, allow it with --allow-redirect-host " +
+              allowedKey(next);
+          }
           throw new ManyfoldError(
             `GET ${downloadPath(url)}: refusing a redirect to a private address, to ${next.host}; ` +
-              "if this is your object store, allow it with --allow-redirect-host",
+              wayOut,
           );
         }
         if (next.protocol !== "https:") {

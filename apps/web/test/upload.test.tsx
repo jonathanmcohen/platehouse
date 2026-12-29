@@ -23,6 +23,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import type { HttpResponse } from "tus-js-client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { wrapTab } from "../src/settings/focus";
 import { UploadDialog } from "../src/upload/UploadDialog";
 import {
   type DuplicatePolicy,
@@ -1204,6 +1205,33 @@ describe("many files, slow imports and failures", () => {
     expect(lines().at(-1)).toBe("1 file added");
   });
 
+  test("a row resumed after the connection comes back gets its own summary", async () => {
+    const { started, start, fetchResult, finish, fail } = stubUploads(added);
+    await render(
+      inRouter(
+        <UploadDialog
+          open
+          files={[new File([new Uint8Array(10)], "A.stl")]}
+          onClose={() => {}}
+          start={start}
+          fetchResult={fetchResult}
+        />,
+      ),
+    );
+    await act(async () => button(/^upload 1 file/i).click());
+    await fail(0, connectionLost());
+    const lines = () => [...dialogRegion().children].map((el) => el.textContent ?? "");
+    expect(lines().at(-1)).toBe("1 file failed");
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await settle();
+    expect(started).toHaveLength(2);
+    await finish(1);
+    expect(lines().at(-1)).toBe("1 file added");
+    expect(lines().filter((l) => l === "1 file failed")).toHaveLength(1);
+  });
+
   test("an Import anyway after the first batch is summarised on its own", async () => {
     const { start, fetchResult, finish } = stubUploads(duplicateUnlessAllowed);
     await render(
@@ -1392,5 +1420,143 @@ describe("the upload dialog isolates the page", () => {
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+async function press(el: Element, key: string, init: KeyboardEventInit = {}): Promise<void> {
+  await act(async () => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+  });
+  await settle();
+}
+
+// With no rows, the dialog's first stop is Choose files and its last is
+// Upload (aria-disabled, as nothing is ready). The hidden file input before
+// Choose files cannot take focus, so it is never a stop.
+describe("Tab stays inside the upload dialog", () => {
+  async function showEmpty() {
+    const { start, fetchResult } = stubUploads(duplicateUnlessAllowed);
+    await render(
+      inRouter(
+        <UploadDialog open files={[]} onClose={() => {}} start={start} fetchResult={fetchResult} />,
+      ),
+    );
+  }
+
+  test("Tab on the last control goes to the first, never to the hidden file input", async () => {
+    await showEmpty();
+    const upload = button(/^Upload/);
+    expect(upload.getAttribute("aria-disabled")).toBe("true");
+    upload.focus();
+    await press(upload, "Tab");
+    expect(document.activeElement).toBe(button(/^Choose files$/));
+  });
+
+  test("Shift+Tab on the first control goes to the last", async () => {
+    await showEmpty();
+    const choose = button(/^Choose files$/);
+    choose.focus();
+    await press(choose, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(button(/^Upload/));
+  });
+
+  test("Shift+Tab on the panel itself goes to the last control", async () => {
+    await showEmpty();
+    const panel = container.querySelector<HTMLElement>('[role="dialog"]');
+    if (panel === null) throw new Error("no dialog");
+    panel.focus();
+    expect(document.activeElement).toBe(panel);
+    await press(panel, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(button(/^Upload/));
+  });
+
+  test("Enter on the last control keeps focus there", async () => {
+    await showEmpty();
+    const upload = button(/^Upload/);
+    upload.focus();
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    await act(async () => {
+      upload.dispatchEvent(enter);
+    });
+    await settle();
+    expect(document.activeElement).toBe(upload);
+    expect(enter.defaultPrevented).toBe(false);
+  });
+
+  test("Escape on the last control still reaches the dialog's Escape", async () => {
+    const { start, fetchResult } = stubUploads(duplicateUnlessAllowed);
+    const onClose = vi.fn();
+    await render(
+      inRouter(
+        <UploadDialog open files={[]} onClose={onClose} start={start} fetchResult={fetchResult} />,
+      ),
+    );
+    const upload = button(/^Upload/);
+    upload.focus();
+    await press(upload, "Escape", { cancelable: true });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(upload);
+  });
+
+  test("a control inside an inert element is never a Tab stop", () => {
+    const panel = document.createElement("div");
+    panel.innerHTML =
+      '<button type="button">First</button><button type="button">Last</button>' +
+      '<div inert><button type="button">Behind</button></div>';
+    document.body.append(panel);
+    const [first, last] = panel.querySelectorAll("button");
+    last?.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+    wrapTab(tab, panel);
+    expect(document.activeElement).toBe(first);
+    expect(tab.defaultPrevented).toBe(true);
+    panel.remove();
+  });
+
+  test("focus on a control before the first stop or after the last still wraps", () => {
+    const panel = document.createElement("div");
+    panel.innerHTML =
+      '<span tabindex="-1">Status</span><button type="button">First</button>' +
+      '<button type="button">Last</button><span tabindex="-1">Note</span>';
+    document.body.append(panel);
+    const [status, note] = panel.querySelectorAll<HTMLElement>("span");
+    const [first, last] = panel.querySelectorAll("button");
+    status?.focus();
+    const shiftTab = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, cancelable: true });
+    wrapTab(shiftTab, panel);
+    expect(document.activeElement).toBe(last);
+    expect(shiftTab.defaultPrevented).toBe(true);
+    note?.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+    wrapTab(tab, panel);
+    expect(document.activeElement).toBe(first);
+    expect(tab.defaultPrevented).toBe(true);
+    panel.remove();
+  });
+
+  test("Shift+Tab from a row's status after Import anyway goes to Upload", async () => {
+    const { start, fetchResult, finish } = stubUploads(duplicateUnlessAllowed);
+    await render(
+      inRouter(
+        <UploadDialog
+          open
+          files={[benchy]}
+          onClose={() => {}}
+          start={start}
+          fetchResult={fetchResult}
+        />,
+      ),
+    );
+    await act(async () => button(/^upload 1 file/i).click());
+    await finish(0);
+    const importButton = button(/^import anyway$/i);
+    importButton.focus();
+    await act(async () => importButton.click());
+    await settle();
+    const status = rowOf("Benchy (2).3mf").querySelector<HTMLElement>(".ph-upload-status");
+    if (status === null) throw new Error("no row status");
+    expect(document.activeElement).toBe(status);
+    await press(status, "Tab", { shiftKey: true, cancelable: true });
+    expect(document.activeElement).toBe(button(/^Upload/));
   });
 });

@@ -2,13 +2,13 @@
 // POST /v1/scad/stl, /v1/scad/png, /v1/step/glb and, for STL and STEP
 // preview pictures (issue #316), /v1/stl/png. One request per call and
 // no retry here: what went wrong is reported as one of the errors below, and
-// the job decides (derived.ts). A 409 busy or a lost connection is
+// the job decides (run.ts). A 409 busy or a lost connection is
 // retryable, and pg-boss retries the job under its own settings
 // (SLICER_RETRY); a 422 is the program's own answer and final. A slicer
 // that takes no connection, or answers 404 because its image is older
 // than this app and lacks the route, is SlicerDown: not the file's
 // doing, so the job waits for the slicer without using a retry, for up to
-// 2 hours (SLICER_DOWN_LIMIT_MS in derived.ts). A 503 sandbox_off is
+// 2 hours (SLICER_DOWN_LIMIT_MS in kinds.ts). A 503 sandbox_off is
 // SandboxOff: the slicer's sandbox is off, which the job records once with
 // its reason instead of waiting. A streamed body that fails
 // partway (the store went away while a STEP file was read from it) rejects
@@ -23,7 +23,7 @@ import { LIMITS, type SandboxOffBody, slicerContract } from "@platehouse/slicer-
  * source than its own, for a .scad (STL and preview) and a STEP file
  * (mesh). It is written here once: previousRendersScad and
  * previousRendersStep below add the lead-in to the program's own words,
- * and derived.ts puts it, without a lead-in, before a later failure's
+ * and render-recorder.ts puts it, without a lead-in, before a later failure's
  * message while those renders are still shown (issue #104). It names the
  * file's own source "the current version" and the renders' source "an
  * earlier version", and the replace* messages say a dropped replacement
@@ -125,22 +125,42 @@ export const DERIVED_MESSAGES = {
     "Platehouse could not write a temporary file; it will be tried again automatically.",
   /**
    * The slicer's sandbox is off (HTTP 503 sandbox_off), so it refuses
-   * pictures and OpenSCAD renders: its kernel is too old, or its check
-   * failed. Recorded once with the real reason; the file is queued again
+   * pictures and OpenSCAD renders: its kernel does not offer the sandbox, or
+   * its check failed (Activity says which). Recorded once with the real reason; the file is queued again
    * when the slicer says the sandbox is on (requeueSandboxOff).
    */
   sandboxOffKernel:
-    "Pictures and OpenSCAD renders are off on this server: its kernel is older than Linux 6.12.",
+    "Pictures and OpenSCAD renders are off on this server: its kernel does not offer the sandbox they need. Activity says why.",
   sandboxOffCheck:
     "Pictures and OpenSCAD renders are off on this server: its sandbox check failed.",
   /** The same for a STEP conversion, which can also run unsandboxed when the slicer allows it. */
   convertSandboxOffKernel:
-    "STEP previews are off on this server: its kernel is older than Linux 6.12.",
+    "STEP previews are off on this server: its kernel does not offer the sandbox they need. Activity says why.",
   convertSandboxOffCheck: "STEP previews are off on this server: its sandbox check failed.",
+  /**
+   * A held replacement the slicer refused because its sandbox is off. Not
+   * requeue forms (sandboxRequeueForms): they are stored only when the file's
+   * current source has a render of its own, which the file keeps, and nothing
+   * queues the replacement again.
+   */
+  replaceSandboxOffKernel:
+    "The slicer's sandbox is off because of this server's kernel, so the replacement was not saved. Activity says why.",
+  replaceSandboxOffCheck: "The slicer's sandbox check failed, so the replacement was not saved.",
   /** An STL over the contract's 256 MiB limit is never sent, and has no preview. */
   stlTooLarge:
     "This STL file is larger than the 256 MiB the preview renderer takes, so it has no preview picture.",
 } as const;
+
+/**
+ * The kernel sentences 0.1.1 stored, before they stopped naming a version.
+ * Migration 0017 rewrites stored rows to the new sentences, but a 0.1.1
+ * server still running during the upgrade can write these again, so they
+ * still decode and are still re-queued.
+ */
+export const LEGACY_SANDBOX_OFF_KERNEL: Readonly<Record<"scad" | "step", string>> = {
+  scad: "Pictures and OpenSCAD renders are off on this server: its kernel is older than Linux 6.12.",
+  step: "STEP previews are off on this server: its kernel is older than Linux 6.12.",
+};
 
 /** The lead-ins the slicer starts a program's own words with, and the sentences above end with. */
 const LEAD_INS = ["OpenSCAD said:", "The converter said:"] as const;
@@ -170,14 +190,18 @@ export const DERIVED_SENTENCES: Readonly<Record<string, string>> = Object.freeze
 });
 
 /** The sentences longest first, so "... OpenSCAD said:" wins over the sentence it starts with. */
-const BY_LENGTH = Object.entries(DERIVED_SENTENCES).sort((a, b) => b[1].length - a[1].length);
+const BY_LENGTH = [
+  ...Object.entries(DERIVED_SENTENCES),
+  ["sandboxOffKernel", LEGACY_SANDBOX_OFF_KERNEL.scad],
+  ["convertSandboxOffKernel", LEGACY_SANDBOX_OFF_KERNEL.step],
+].sort((a, b) => (b[1] as string).length - (a[1] as string).length) as [string, string][];
 
 /**
  * A stored message split into Platehouse's own sentences at its start, by
  * code, and what follows them (the program's own words), so the page can
  * write the sentences in its language. A message whose start is no known
  * sentence (one cut short at its start by the scrub's length limit, or an
- * older wording) gives no codes, and the page shows it as it is. The codes
+ * older wording; 0.1.1's kernel sentences are the two known ones, and decode) gives no codes, and the page shows it as it is. The codes
  * and the detail joined with spaces give back the message.
  */
 export function splitDerivedMessage(message: string): { codes: string[]; detail: string | null } {
@@ -231,7 +255,7 @@ export const RENDER_UPLOAD_TIMEOUT_MS = 600 * 1000;
  * 750 s) and 300 s more to store the GLB in the bucket afterwards, 1050 s in
  * all. Under pg-boss's default, 15 minutes, a slow bucket could have a job
  * that had already stored its mesh expired and run again. Each conversion
- * job is sent with it (slicerSendOptions in derived.ts), since the slicer
+ * job is sent with it (slicerSendOptions in kinds.ts), since the slicer
  * queue's other jobs keep their own expiry.
  */
 export const CONVERT_EXPIRE_SECONDS = (RENDER_UPLOAD_TIMEOUT_MS + RENDER_TIMEOUT_MS) / 1000 + 300;
@@ -285,6 +309,32 @@ export function sandboxMessage(
   return reason === "old_kernel"
     ? DERIVED_MESSAGES.sandboxOffKernel
     : DERIVED_MESSAGES.sandboxOffCheck;
+}
+
+/** The message a held replacement shows when the sandbox is off: it was not saved. */
+export function replaceSandboxMessage(reason: SandboxOffBody["reason"]): string {
+  return reason === "old_kernel"
+    ? DERIVED_MESSAGES.replaceSandboxOffKernel
+    : DERIVED_MESSAGES.replaceSandboxOffCheck;
+}
+
+/**
+ * Every derived_message requeueSandboxOff looks for, for this kind: the
+ * sandbox sentence alone, or after the sentence saying the file still shows
+ * renders of an earlier source. A refused replacement of a file whose current
+ * source has a render leaves a replace sentence (replaceSandboxMessage),
+ * which is not one. A program's own message, which a file can shape, never
+ * matches one exactly.
+ */
+export function sandboxRequeueForms(kind: "scad" | "step"): string[] {
+  const [kernel, check] =
+    kind === "scad"
+      ? [DERIVED_MESSAGES.sandboxOffKernel, DERIVED_MESSAGES.sandboxOffCheck]
+      : [DERIVED_MESSAGES.convertSandboxOffKernel, DERIVED_MESSAGES.convertSandboxOffCheck];
+  const lead = PREVIOUS_RENDERS_SENTENCE[kind];
+  // 0.1.1's kernel sentence, which a server still running during the upgrade can write.
+  const legacy = LEGACY_SANDBOX_OFF_KERNEL[kind];
+  return [kernel, check, legacy, `${lead} ${kernel}`, `${lead} ${check}`, `${lead} ${legacy}`];
 }
 
 /**

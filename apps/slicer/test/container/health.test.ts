@@ -15,7 +15,7 @@ afterAll(() => slicer?.stop());
 describe("slicer image", () => {
   // The Orca version is the one the image was built with: the Dockerfile's
   // pin, or the release slicer-image.yml built (EXPECTED_ORCA_VERSION).
-  test("health reports the image's Orca version, OpenSCAD 2026.11-RC0, contract 2, the sandbox on and the time caps", async () => {
+  test("health reports the image's Orca version, OpenSCAD 2026.11-RC0, contract 2, canMove, the sandbox on and the time caps", async () => {
     const res = await fetch(`${slicer.base}/v1/health`);
     expect(res.status).toBe(200);
     expect(slicerContract.health.parse(await res.json())).toEqual({
@@ -23,6 +23,7 @@ describe("slicer image", () => {
       orca: expectedOrcaVersion(),
       openscad: "2026.11-RC0",
       busy: false,
+      canMove: true,
       // CI's kernel is new enough for the sandbox.
       sandbox: { state: "on", reason: null, detail: null, allowUnsandboxed: false },
       timeouts: { sliceSeconds: 180, scadSeconds: 120, stepSeconds: 120, uploadSeconds: 600 },

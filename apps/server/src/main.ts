@@ -80,7 +80,7 @@ import { createAppLibrary, readDisplayContext } from "./app-api/library.js";
 import { createAppModel } from "./app-api/model.js";
 import { recordVersioning } from "./app-api/settings.js";
 import { dbTokenList } from "./app-api/tokens.js";
-import { dbUserList } from "./app-api/users.js";
+import { dbUnknownTokenCount, dbUserList } from "./app-api/users.js";
 import { createOidc } from "./auth/oidc.js";
 import { loginCookieKey } from "./auth/routes.js";
 import { createSessions, dbSessionStore } from "./auth/sessions.js";
@@ -430,7 +430,7 @@ export async function start(config: Config, options: StartOptions = {}): Promise
     // Two hooks on purpose, afterCommit here and onIngested below (the maintainer,
     // 2026-11-11): afterCommit runs inside ingestFile, only for the attempt
     // whose rows committed, while onIngested also runs on the inbox
-    // watcher's lost-answer path (inbox/watch.ts, earlierImport), where an
+    // watcher's lost-answer path (inbox/ids.ts, earlierImport), where an
     // earlier attempt's import is found and ingestFile is not called again.
     // Folding the render into onIngested would change when renders are
     // queued; a render that path misses is picked up by checkRenders.
@@ -466,6 +466,7 @@ export async function start(config: Config, options: StartOptions = {}): Promise
     const queueDeps = trackJobs(jobs, {
       ingestFile: uploads.ingestUpload((input) => ingest.ingestFile(input)),
       purgeExpired: (now: Date) => trash.purgeExpired(now),
+      emptyTrash: (signal: AbortSignal) => trash.purgeMarked(signal),
       sweepOrphans: (now: Date) => orphans.sweepOrphans(now),
       sweepUploads: (now: Date) => uploads.sweepStaleUploads(now),
       slicerJobs: { ...derivedJobHandlers(derived), ...estimates.slicerJobs },
@@ -580,8 +581,8 @@ export async function start(config: Config, options: StartOptions = {}): Promise
       appApi: {
         settings: { settings: repos.settings, estimates },
         tokens: { tokens, list: dbTokenList(db) },
-        organise: { db, trash },
-        users: { list: dbUserList(db), sessions },
+        organise: { db, trash, boss: startedBoss },
+        users: { list: dbUserList(db), unknownTokens: dbUnknownTokenCount(db), sessions },
       } satisfies AppApiDeps,
       // The Activity page: read-only numbers, queues, slicer health and events.
       activity: createAppActivity({
@@ -683,7 +684,9 @@ export function installSignalHandlers(
  * Postgres rolls back whatever a dropped connection left open; the queue
  * creation that follows is not one, but is idempotent on the next start.
  * Only the settling of start() is raced: a server that did start is stopped
- * outside the race, under the signal handler's own 30 s deadline.
+ * outside the race, under the signal handler's own 30 s deadline. An abort
+ * after startQueues can leave a job that was running active until pg-boss
+ * expires it, as on any stop past pg-boss's graceful timeout.
  */
 export async function stopWhileStarting(
   abort: AbortController,
@@ -713,6 +716,23 @@ export async function stopWhileStarting(
   if (result !== undefined) await result.stop();
 }
 
+/**
+ * The outcome of start(): the server when it started, even after an abort (the
+ * signal's stop then stops it), and undefined when it rejected with the
+ * abort's own reason after an abort. Any other failure is rethrown.
+ */
+export async function settleStart(
+  abort: AbortController,
+  starting: Promise<Server>,
+): Promise<Server | undefined> {
+  try {
+    return await starting;
+  } catch (error) {
+    if (abort.signal.aborted && error === abort.signal.reason) return undefined;
+    throw error;
+  }
+}
+
 /** The process: configuration from the environment, the server, the signals. */
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   let config: Config;
@@ -734,13 +754,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   installSignalHandlers(() =>
     server === undefined ? stopWhileStarting(abort, starting) : server.stop(),
   );
-  try {
-    server = await starting;
-  } catch (error) {
-    // A start-up a signal ended: the signal handler exits 0, not this.
-    if (abort.signal.aborted && error === abort.signal.reason) return;
-    throw error;
-  }
+  const started = await settleStart(abort, starting);
+  // A start-up a signal ended: the signal handler exits 0, not this.
+  if (started === undefined) return;
+  server = started;
 }
 
 if (import.meta.main) {

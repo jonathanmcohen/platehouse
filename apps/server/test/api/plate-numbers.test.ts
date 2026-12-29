@@ -131,6 +131,9 @@ const unusedStore = {
   getBlobStream: async () => {
     throw new Error("not used");
   },
+  getBlobRange: async () => {
+    throw new Error("not used");
+  },
   headBlob: async () => {
     throw new Error("not used");
   },
@@ -190,6 +193,22 @@ describe("the Public API v1's plate numbers", () => {
       for (const plate of file.plates) {
         expect(plate.numbers).toEqual({ P1S: { plateId: plate.id } });
       }
+    }
+  });
+
+  test("plates of several files that come back interleaved keep each file's plates in their order", async () => {
+    const interleaved = Array.from({ length: PLATES_PER_FILE }, (_, j) =>
+      FILES.map((f) => PLATES.filter((p) => p.file_id === f.id)[j]),
+    )
+      .flat()
+      .filter((p): p is (typeof PLATES)[number] => p !== undefined);
+    const { library } = countedLibrary(interleaved);
+    const model = await library.getModel(MODEL_ID);
+    expect(model?.files).toHaveLength(FILE_COUNT);
+    for (const file of model?.files ?? []) {
+      expect(file.plates.map((p) => p.id)).toEqual(
+        PLATES.filter((p) => p.file_id === file.id).map((p) => p.id),
+      );
     }
   });
 

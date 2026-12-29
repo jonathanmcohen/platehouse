@@ -72,12 +72,24 @@ export interface BlobStore {
    * description re-conversion reads a .3mf's MakerWorld text this way
    * (#357). Errors as getBlobStream's, so a missing key is BlobNotFound and
    * an outage StoreUnavailable, while the bytes are read too; a range the
-   * store refuses is a StoreError. A start or end that is not a whole number,
-   * or a range that is empty or runs backwards, is a RangeError, thrown
-   * before anything is sent. With a signal, an abort ends the request, and
-   * the bytes while they are read, with an AbortError (never a store error,
-   * so a stopped read never reads as an outage); a signal already aborted
-   * sends nothing (#381).
+   * store refuses is a StoreError. The object's total size, from the store's
+   * Content-Range, is objectSize(stream), as for getBlobStream. An answer
+   * whose Content-Range is missing or malformed, starts anywhere but start,
+   * or runs past end - 1 is refused with StoreError(GetObject, RangeIgnored):
+   * the store did not honour the range. So is one that stops short of end - 1
+   * although the object goes on. Only a well-formed answer from start that
+   * stops at the object's last byte, short of end - 1 (the object really ends
+   * inside the range), is refused with StoreError(GetObject, SizeMismatch),
+   * which is about the one object. Either way the body is destroyed, and only
+   * an answer for exactly the range asked for is returned. The bytes are
+   * counted as they are read: a body longer than its Content-Range is the
+   * stream's error, StoreError(GetObject, RangeIgnored), before any byte past
+   * the range is passed on, and a body that ends short of it is the same
+   * error. A start or end that is not a whole number, or a range that is
+   * empty or runs backwards, is a RangeError, thrown before anything is sent.
+   * With a signal, an abort ends the request, and the bytes while they are
+   * read, with an AbortError (never a store error, so a stopped read never
+   * reads as an outage); a signal already aborted sends nothing (#381).
    */
   getBlobRange(
     key: string,
@@ -192,6 +204,33 @@ function withStoreErrors(body: Readable, operation: string): Readable {
   out.on("close", () => body.destroy());
   body.pipe(out);
   return out;
+}
+
+/**
+ * A range's body, passed through only while it holds exactly length bytes. A
+ * chunk that would take it past length is refused before any of it is passed
+ * on, and a clean end short of length is refused too, both as RangeIgnored:
+ * the store did not send the range its Content-Range named. A failure of the
+ * source reaches the reader as it is, and the count is not checked then.
+ * Destroying the result destroys the source.
+ */
+function exactRange(source: Readable, length: number): Readable {
+  let seen = 0;
+  const counted = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      seen += chunk.length;
+      if (seen > length) done(new StoreError("GetObject", "RangeIgnored"));
+      else done(null, chunk);
+    },
+    flush(done) {
+      done(seen < length ? new StoreError("GetObject", "RangeIgnored") : null);
+    },
+  });
+  pipeline(source, counted, () => {
+    // An error reaches the reader through counted, which pipeline destroys
+    // with it; this callback only keeps pipeline from throwing.
+  });
+  return counted;
 }
 
 function assertBlobKey(key: string, fn: string): void {
@@ -325,18 +364,45 @@ export function createBlobStore(s3: Config["s3"], options: BlobStoreOptions = {}
       const { signal } = opts;
       if (signal?.aborted) throw abortError();
       let body: unknown;
+      let contentRange: string | undefined;
       try {
         const out = await client.send(
           new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=${start}-${end - 1}` }),
           signal ? { abortSignal: signal } : {},
         );
         body = out.Body;
+        contentRange = out.ContentRange;
       } catch (err) {
         if (signal?.aborted) throw abortError();
         throw toStoreError(err, "GetObject", { notFound: true });
       }
       if (!(body instanceof Readable)) throw new StoreError("GetObject", "NoBody");
-      const out = withStoreErrors(body, "GetObject");
+      // A store that ignored the Range sends the whole object with no
+      // Content-Range (or another one): refuse it, so a caller never takes
+      // bytes from the wrong place as the range it asked for. A well-formed
+      // answer from the right start that stops short at the object's last
+      // byte is S3 cutting the range there: the object is shorter than asked,
+      // which is about the one object, not the store. One that stops short
+      // anywhere else is the store not honouring the range.
+      const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange ?? "");
+      const first = match ? Number(match[1]) : Number.NaN;
+      const last = match ? Number(match[2]) : Number.NaN;
+      const total = match ? Number(match[3]) : Number.NaN;
+      const wellFormed =
+        first === start && Number.isSafeInteger(total) && last >= first && last < total;
+      if (!wellFormed || last > end - 1) {
+        body.destroy();
+        throw new StoreError("GetObject", "RangeIgnored");
+      }
+      if (last < end - 1) {
+        body.destroy();
+        const objectEnds = last === total - 1 && total < end;
+        throw new StoreError("GetObject", objectEnds ? "SizeMismatch" : "RangeIgnored");
+      }
+      const out = reportObjectSize(
+        exactRange(withStoreErrors(body, "GetObject"), last - first + 1),
+        total,
+      );
       if (signal) {
         const onAbort = () => out.destroy(abortError());
         signal.addEventListener("abort", onAbort, { once: true });

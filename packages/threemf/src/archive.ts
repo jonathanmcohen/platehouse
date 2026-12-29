@@ -3,8 +3,9 @@
 // rules written there hold for both: entries are found by their raw name
 // bytes, every cap counts bytes actually inflated, a filesystem error is
 // ReadUnavailable and anything else the zip reader or inflate throws is
-// Damaged. listEntries also caps the directory it lists (entries, the memory
-// the listing holds, extra fields per entry), so that memory stays small.
+// Damaged. listEntriesInOrder (and listEntries, built on it) also caps the
+// directory it lists (entries, the memory the listing holds, extra fields per
+// entry), so that memory stays small.
 import type { FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 import yauzl from "yauzl";
@@ -114,7 +115,66 @@ export function openArchive(
 /**
  * Lists the entries once, keyed by the raw name bytes read as latin1: one
  * character per byte, so a key equals a Bambu name only when the bytes are
- * exactly that ASCII name. The first entry of a duplicated name wins.
+ * exactly that ASCII name. The first entry of a duplicated name wins. It is
+ * listEntriesInOrder's listing, under the same caps and errors.
+ */
+export async function listEntries(zip: yauzl.ZipFile): Promise<Map<string, yauzl.Entry>> {
+  const entries = new Map<string, yauzl.Entry>();
+  for (const entry of await listEntriesInOrder(zip)) {
+    const name = entry.fileNameRaw.toString("latin1");
+    if (!entries.has(name)) entries.set(name, entry);
+  }
+  return entries;
+}
+
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** A hex digit's value, or -1. */
+function hexValue(byte: number): number {
+  if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+  if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
+  if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
+  return -1;
+}
+
+/** UTF-8 text, or null when the bytes are not UTF-8. */
+function strictUtf8(bytes: Uint8Array): string | null {
+  try {
+    return STRICT_UTF8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The name a part is compared by: the bytes percent-decoded, read as UTF-8,
+ * with only the ASCII letters A-Z lowercased (no other case folding, no
+ * Unicode normalisation). Null when the name cannot be a part name: the
+ * bytes, or the bytes once decoded, are not UTF-8; a % is not followed by
+ * two hex digits; or an escape decodes to /, \ or NUL, which would split or
+ * end a segment. It never throws, and holds at most bytes.length bytes.
+ */
+export function canonicalPartName(bytes: Uint8Array): string | null {
+  if (strictUtf8(bytes) === null) return null;
+  const out = new Uint8Array(bytes.length);
+  let length = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    let byte = bytes[i] as number;
+    if (byte === 0x25 /* % */) {
+      const high = hexValue(bytes[i + 1] ?? -1);
+      const low = hexValue(bytes[i + 2] ?? -1);
+      if (high < 0 || low < 0) return null;
+      byte = high * 16 + low;
+      if (byte === 0x2f || byte === 0x5c || byte === 0x00) return null;
+      i += 2;
+    }
+    out[length++] = byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
+  }
+  return strictUtf8(out.subarray(0, length));
+}
+
+/**
+ * Lists every entry once, in directory order, a duplicated name each time.
  *
  * The listing keeps every entry the zip reader makes, with its extra fields
  * parsed into objects, so it is capped to bound that memory: the entry count
@@ -122,10 +182,9 @@ export function openArchive(
  * memory held so far (its record bytes, plus the objects made of it at the
  * rates measured in limits.ts) and its extra fields.
  */
-export function listEntries(zip: yauzl.ZipFile): Promise<Map<string, yauzl.Entry>> {
+export function listEntriesInOrder(zip: yauzl.ZipFile): Promise<yauzl.Entry[]> {
   return new Promise((resolve, reject) => {
-    const entries = new Map<string, yauzl.Entry>();
-    let count = 0;
+    const entries: yauzl.Entry[] = [];
     let directoryBytes = 0;
     const done = (fn: () => void): void => {
       zip.removeAllListeners("entry");
@@ -139,8 +198,7 @@ export function listEntries(zip: yauzl.ZipFile): Promise<Map<string, yauzl.Entry
       return;
     }
     zip.on("entry", (entry: yauzl.Entry) => {
-      count++;
-      if (count > MAX_ZIP_ENTRIES) {
+      if (entries.length >= MAX_ZIP_ENTRIES) {
         done(() => reject(new Damaged("too many entries")));
         return;
       }
@@ -160,8 +218,7 @@ export function listEntries(zip: yauzl.ZipFile): Promise<Map<string, yauzl.Entry
         done(() => reject(new Damaged("too many extra fields")));
         return;
       }
-      const name = entry.fileNameRaw.toString("latin1");
-      if (!entries.has(name)) entries.set(name, entry);
+      entries.push(entry);
       zip.readEntry();
     });
     zip.on("end", () => done(() => resolve(entries)));

@@ -5,7 +5,7 @@
 // outage) that left the status wrong, because each transition wrote the
 // status itself, guessing what the others had done. Now every transaction
 // that changes a fact about a file's picture writes only the facts, and
-// then derived.ts's recomputePreview reads them back and stores what
+// then picture-recorder.ts's recomputePreview reads them back and stores what
 // previewState returns, in the same transaction. The facts are:
 //
 // - the file's current source (files.blob_id);
@@ -62,7 +62,7 @@ export const PREVIEW_RETRIED: readonly PreviewFailureReason[] = [
  * The failures of a picture the slicer refused because its sandbox is off.
  * Unlike PREVIEW_RETRIED they are not tried again on every backfill: the
  * backfill takes them only while the slicer reports its sandbox on
- * (backfillCandidates in derived.ts), and a picture refused again then is
+ * (backfillCandidates in backfill.ts), and a picture refused again then is
  * written again and waits out the grace period like any other.
  */
 export const PREVIEW_SANDBOX_OFF: readonly PreviewFailureReason[] = [

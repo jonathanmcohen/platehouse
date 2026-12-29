@@ -15,8 +15,10 @@ const full: ServerQueueDeps = {
   onIngested: async () => undefined,
   checkRenders: async () => undefined,
   backfillPreviews: async () => undefined,
+  requeueSandboxOff: async () => undefined,
   reconvertDescriptions: async () => undefined,
   reconvertPending: async () => false,
+  emptyTrash: async () => undefined,
 };
 
 describe("ServerQueueDeps", () => {
@@ -45,5 +47,19 @@ describe("ServerQueueDeps", () => {
     // @ts-expect-error -- the re-conversion would never be queued
     const noCheck: ServerQueueDeps = { ...rest, reconvertDescriptions };
     expect([noRun, noCheck].every((d) => d !== undefined)).toBe(true);
+  });
+
+  test("requires Empty trash, which the app API queues", () => {
+    const { emptyTrash: _emptyTrash, ...rest } = full;
+    // @ts-expect-error -- an Empty trash job would fail with nothing to run it
+    const noEmpty: ServerQueueDeps = rest;
+    expect(noEmpty).toBeDefined();
+  });
+
+  test("requires the sandbox requeue, which a backfill must always be followed by (#480)", () => {
+    const { requeueSandboxOff: _requeue, ...rest } = full;
+    // @ts-expect-error -- a server could leave the sandbox-off derived rows waiting for a restart
+    const noRequeue: ServerQueueDeps = rest;
+    expect(noRequeue).toBeDefined();
   });
 });

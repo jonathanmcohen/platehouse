@@ -12,14 +12,17 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { SlicerTimeouts } from "@platehouse/slicer-contract";
 import { sql } from "kysely";
-import type { PgBoss } from "pg-boss";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import type { JobWithMetadata, PgBoss } from "pg-boss";
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { createSlicerClient, type SlicerClient } from "../../../src/estimates/client.js";
 import { OTHER_PRINTER_LABEL } from "../../../src/estimates/display.js";
 import {
   createEstimates,
   type Estimates,
+  type EstimatesDeps,
+  LEGACY_SANDBOX_OFF_KERNEL_DETAIL,
   libraryPlatesFor,
   MAX_MY_PRINTERS,
   PrinterListRefused,
@@ -27,14 +30,21 @@ import {
   recentSliceRateQuery,
   SANDBOX_OFF_CHECK_DETAIL,
   SANDBOX_OFF_KERNEL_DETAIL,
+  SLICE_JOB_KIND,
   SLICE_PRIORITY,
   SLICER_DOWN_DETAIL,
   STORE_DOWN_DETAIL,
   UnknownPrinter,
 } from "../../../src/estimates/service.js";
+import {
+  defaultTimeouts,
+  estimateExpireSeconds,
+  SLICER_MARGIN_SECONDS,
+  type SlicerSnapshot,
+} from "../../../src/estimates/slicer-state.js";
 import type { IngestInput, IngestResult } from "../../../src/ingest/ingest.js";
-import { createBoss } from "../../../src/jobs/boss.js";
-import { MAINTENANCE_TASKS, QUEUE, startQueues } from "../../../src/jobs/queues.js";
+import { BOSS_JOB, createBoss } from "../../../src/jobs/boss.js";
+import { MAINTENANCE_TASKS, QUEUE, type SlicerJob, startQueues } from "../../../src/jobs/queues.js";
 import { StoreUnavailable } from "../../../src/storage/s3.js";
 import {
   type SlicerStub,
@@ -107,11 +117,48 @@ async function inFlight(): Promise<number> {
   return rows[0]?.n ?? -1;
 }
 
-/** Waits until the slicer queue has drained: no estimate is pending or running. */
+/**
+ * Jobs still to run (created, retry or active), by queue, state and kind, so a
+ * timed-out drain names what it waited on: every job on the slicer queue, and
+ * on the maintenance queue only a poll-orca task already due to start. That is
+ * the poll savePrinters sends; a scheduled task stuck in retry, or one waiting
+ * on a later start, would otherwise time out every test after it.
+ */
+async function liveQueueJobs(): Promise<
+  Array<{ name: string; state: string; kind: string | null; n: number }>
+> {
+  const { rows } = await sql<{ name: string; state: string; kind: string | null; n: number }>`
+    select name, state::text as state, coalesce(data->>'kind', data->>'task') as kind,
+           count(*)::int as n
+    from ${BOSS_JOB}
+    where state in ('created', 'retry', 'active')
+      and (name = ${QUEUE.slicer}
+           or (name = ${QUEUE.maintenance}
+               and data->>'task' = ${MAINTENANCE_TASKS.pollOrca}
+               and start_after <= now()))
+    group by name, state, coalesce(data->>'kind', data->>'task')
+    order by name, state, kind
+  `.execute(env.db);
+  return rows;
+}
+
+/** No estimate is pending or running, and no job liveQueueJobs counts is left. */
+async function settled() {
+  return { estimates: await inFlight(), jobs: await liveQueueJobs() };
+}
+
+/**
+ * Waits until the slicer queue has drained: no estimate is pending or running,
+ * no job is left on the slicer queue, and no poll-orca task is due on the
+ * maintenance queue. It waits out leftover no-op slice jobs, and the poll
+ * savePrinters sends, so neither crosses into the next test's counted window
+ * (#490).
+ */
 async function drain(): Promise<void> {
-  await until(inFlight, (n) => n === 0);
+  const done = (v: Awaited<ReturnType<typeof settled>>) => v.estimates === 0 && v.jobs.length === 0;
+  await until(settled, done);
   await sleep(300);
-  await until(inFlight, (n) => n === 0);
+  await until(settled, done);
 }
 
 /** Uploads a synthetic .3mf through the ingest queue and returns its plates. */
@@ -154,13 +201,13 @@ async function statusByPrinter(id: string) {
   return (await platehouseRows(id)).map((r) => [r.printerId, r.status]).sort(byPrinter);
 }
 
-beforeAll(async () => {
-  env = await startIngestEnv();
-  stub = await startSlicerStub();
-  boss = createBoss({ databaseUrl: env.url });
-  await boss.start();
-  slicer = createSlicerClient({ url: stub.url, plateSeconds: 5 });
-  estimates = createEstimates({
+/**
+ * The service's deps as the tests use them: the shared database, pg-boss and
+ * slicer client (so call it only after beforeAll has set them up), and a store
+ * that the outage flags above can break.
+ */
+function estimatesDeps(): EstimatesDeps {
+  return {
     db: env.db,
     boss,
     slicer,
@@ -178,7 +225,16 @@ beforeAll(async () => {
     // 30 s, with the app's 3 requeues before the plate fails.
     slicerDown: { waitMs: 2_000, pollMs: 100, requeues: 3 },
     log: (line) => logs.push(line),
-  });
+  };
+}
+
+beforeAll(async () => {
+  env = await startIngestEnv();
+  stub = await startSlicerStub();
+  boss = createBoss({ databaseUrl: env.url });
+  await boss.start();
+  slicer = createSlicerClient({ url: stub.url, plateSeconds: 5 });
+  estimates = createEstimates(estimatesDeps());
   await startQueues(boss, {
     ingestFile: (input) => env.ingest.ingestFile(input),
     purgeExpired: async () => ({ purged: [] }),
@@ -260,6 +316,57 @@ describe("the printer setting", () => {
 });
 
 describe("estimates", () => {
+  test("the client asks every slice for a move", async () => {
+    const before = stub.calls.length;
+    await upload({ plates: 2 });
+    await drain();
+    const fresh = stub.calls.slice(before);
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const call of fresh) expect(call.move).toBe(true);
+  });
+
+  test("a moved slice is stored as moved", async () => {
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    const moved = await upload({ plates: 1 });
+    await drain();
+    expect(await platehouseRows(plateId(moved.plates, 1))).toEqual([
+      expect.objectContaining({ status: "ok", movedToBed: true }),
+    ]);
+    stub.onSlice(() => ({ kind: "ok" }));
+    const plain = await upload({ plates: 1 });
+    await drain();
+    expect(await platehouseRows(plateId(plain.plates, 1))).toEqual([
+      expect.objectContaining({ status: "ok", movedToBed: false }),
+    ]);
+  });
+
+  test("a moved estimate shows movedToBed: true", async () => {
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    const moved = await upload({ plates: 1 });
+    await drain();
+    expect((await estimates.plateNumbers(plateId(moved.plates, 1))).platehouse).toMatchObject({
+      state: "current",
+      movedToBed: true,
+    });
+    stub.onSlice(() => ({ kind: "ok" }));
+    const plain = await upload({ plates: 1 });
+    await drain();
+    expect((await estimates.plateNumbers(plateId(plain.plates, 1))).platehouse).toMatchObject({
+      state: "current",
+      movedToBed: false,
+    });
+    const held = stub.hold();
+    try {
+      const waiting = await upload({ plates: 1 });
+      expect((await estimates.plateNumbers(plateId(waiting.plates, 1))).platehouse).toMatchObject({
+        state: "estimating",
+        movedToBed: false,
+      });
+    } finally {
+      held.release();
+    }
+  });
+
   test("file numbers for the selected printer suppress a Platehouse estimate", async () => {
     // Sliced in Bambu Studio for a P1S 0.4 (BBL C12), and P1S 0.4 is selected.
     const { plates } = await upload({ plates: 2, sliced: [1, 2], printerModelId: "C12" });
@@ -739,6 +846,30 @@ describe("estimates", () => {
     expect(stub.calls.length - before).toBe(2);
   });
 
+  test("an estimate that 0.1.1 failed with its old kernel sentence is queued again once the sandbox is on", async () => {
+    stub.onSlice(() => sandboxOff("old_kernel"));
+    stub.setSandbox({ state: "off", reason: "old_kernel", detail: "old", allowUnsandboxed: false });
+    const { plates } = await upload({ plates: 1 });
+    const id = plateId(plates, 1);
+    await until(
+      () => platehouseRows(id),
+      (rows) => rows[0]?.status === "failed",
+    );
+    await env.db
+      .updateTable("estimates")
+      .set({ failureDetail: LEGACY_SANDBOX_OFF_KERNEL_DETAIL })
+      .where("plateId", "=", id)
+      .execute();
+    stub.onSlice(() => ({ kind: "ok" }));
+    stub.setSandbox({ state: "on", reason: null, detail: null, allowUnsandboxed: false });
+    await estimates.pollOrca();
+    await drain();
+    const rows = await platehouseRows(id);
+    expect(rows, `estimate rows after the poll: ${JSON.stringify(rows)}`).toEqual([
+      expect.objectContaining({ status: "ok" }),
+    ]);
+  });
+
   test("the sandbox requeue takes only estimates of live models, so refused estimates in the trash never hold back a live one", async () => {
     stub.onSlice(() => sandboxOff("old_kernel"));
     stub.setSandbox({ state: "off", reason: "old_kernel", detail: "old", allowUnsandboxed: false });
@@ -1085,9 +1216,89 @@ describe("My printers", () => {
     return jobs.filter((j) => ["created", "retry", "active"].includes(j.state));
   }
 
+  /**
+   * The ids of the platehouse estimates for these plates and this printer, in
+   * any status; at one Orca version only when slicerVersion is given.
+   */
+  async function estimateIdsOf(
+    plateIds: readonly string[],
+    printerId: string,
+    slicerVersion?: string,
+  ): Promise<Set<string>> {
+    if (plateIds.length === 0) return new Set();
+    const rows = await env.db
+      .selectFrom("estimates")
+      .select("id")
+      .where("plateId", "in", [...plateIds])
+      .where("source", "=", "platehouse")
+      .where("printerId", "=", printerId)
+      .$if(slicerVersion !== undefined, (q) => q.where("slicerVersion", "=", slicerVersion ?? ""))
+      .execute();
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** The distinct estimates, among `among`, with a queued slice job for this printer. */
+  async function queuedEstimateIds(
+    printerId: string,
+    among: ReadonlySet<string>,
+  ): Promise<Set<string>> {
+    return new Set(
+      (await queuedJobs())
+        .filter((j) => j.data.printerId === printerId && among.has(j.data.estimateId))
+        .map((j) => j.data.estimateId),
+    );
+  }
+
+  /**
+   * Sends a slice job left over from earlier work. It names an estimate that is
+   * gone (or, in the #490 test, already finished), so it takes no place in the
+   * queue figure, and after the release it runs and ends at once.
+   */
+  async function leftoverJob(
+    estimateId: string,
+    printerId: string,
+    priority: number,
+  ): Promise<string> {
+    const id = await boss.send(
+      QUEUE.slicer,
+      { kind: SLICE_JOB_KIND, estimateId, printerId },
+      { priority },
+    );
+    if (id === null) throw new Error("pg-boss refused the leftover job");
+    return id;
+  }
+
+  /** A printer as the stub's menu lists it. */
+  function stubPrinter(id: string) {
+    const printer = STUB_PRINTERS.find((p) => p.id === id);
+    if (printer === undefined) throw new Error(`no ${id} in the stub's menu`);
+    return printer;
+  }
+
+  type BossInsert = PgBoss["insert"];
+
+  /**
+   * Hands boss.insert calls for the A1's slice jobs to onA1, with the real
+   * insert to call through to. Every other call, a poll queueing another
+   * printer's plates say, goes straight to the real insert. Restore the spy
+   * in finally.
+   */
+  function spyOnA1Insert(
+    onA1: (real: BossInsert, ...args: Parameters<BossInsert>) => ReturnType<BossInsert>,
+  ) {
+    const real: BossInsert = boss.insert.bind(boss);
+    return vi.spyOn(boss, "insert").mockImplementation((name, jobs, options) => {
+      const first = jobs[0]?.data as { printerId?: unknown } | undefined;
+      return first?.printerId === A1 ? onA1(real, name, jobs, options) : real(name, jobs, options);
+    });
+  }
+
   test("queueing a library for a printer makes one estimate and one job per plate, and twice queues nothing more", async () => {
     await upload({ plates: 3 });
     await drain();
+    // Listed, so a worker that claims one of its jobs keeps the estimate:
+    // a slice job for a printer outside My printers deletes its estimate.
+    await env.repos.settings.savePrinters({ printers: [P1S, A1], defaultId: P1S });
     const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
     const printer = (await slicer.profiles()).printers.find((p) => p.id === A1);
     if (printer === undefined) throw new Error("no A1 in the stub's menu");
@@ -1097,20 +1308,33 @@ describe("My printers", () => {
     try {
       expect(await estimates.queueLibraryFor(printer, orca)).toBe(expected);
       expect(await estimates.queueLibraryFor(printer, orca)).toBe(0);
+      const { rows } = await sql<{ id: string }>`
+        select id from estimates
+        where source = 'platehouse' and printer_id = ${A1} and slicer_version = ${orca}
+          and status in ('pending', 'running')
+      `.execute(env.db);
+      const made = new Set(rows.map((r) => r.id));
+      expect(made.size).toBe(expected);
       const jobs = (await liveJobs()).filter((j) => j.data.printerId === A1);
-      expect(jobs).toHaveLength(expected);
-      expect(new Set(jobs.map((j) => j.data.estimateId)).size).toBe(expected);
+      expect(new Set(jobs.map((j) => j.data.estimateId))).toEqual(made);
+      expect(jobs).toHaveLength(made.size);
+      expect(jobs.every((j) => made.has(j.data.estimateId))).toBe(true);
       expect(jobs.every((j) => j.priority === SLICE_PRIORITY.library)).toBe(true);
-      // The same expiry the one-job path (sendSlice) gives.
+      // The same retries and expiry the one-job path (sendSlice) gives.
       const probe = await upload({ plates: 1 });
       await estimates.enqueueFile(probe.fileId);
       const single = (await liveJobs()).find(
         (j) => j.data.printerId !== A1 && j.priority === SLICE_PRIORITY.waiting,
       );
-      expect(single).toBeDefined();
-      expect(new Set(jobs.map((j) => j.expireInSeconds))).toEqual(
-        new Set([single?.expireInSeconds]),
-      );
+      if (single === undefined) throw new Error("no single-plate job queued");
+      const policy = (j: typeof single) => ({
+        retryLimit: j.retryLimit,
+        retryDelay: j.retryDelay,
+        retryBackoff: j.retryBackoff,
+        retryDelayMax: j.retryDelayMax,
+        expireInSeconds: j.expireInSeconds,
+      });
+      for (const job of jobs) expect(policy(job)).toEqual(policy(single));
     } finally {
       held.release();
     }
@@ -1123,8 +1347,10 @@ describe("My printers", () => {
     const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
     const plate = plates[0];
     if (plate === undefined) throw new Error("no plate");
-    // What a crash between the bulk insert of estimates and of their jobs
-    // leaves: the plate's P1S estimate pending, with no job anywhere.
+    // A pending estimate whose job is gone: what a single-plate queueing
+    // whose send failed, or a server stopped mid-slice, still leaves. Bulk
+    // queueing no longer can. Here the plate's P1S estimate is pending, with
+    // no job anywhere.
     await sql`delete from estimates where plate_id = ${plate.id} and source = 'platehouse'`.execute(
       env.db,
     );
@@ -1140,8 +1366,125 @@ describe("My printers", () => {
     const held = stub.hold();
     try {
       await estimates.pollOrca();
-      const jobs = (await liveJobs()).filter((j) => j.data.estimateId === orphan.id);
-      expect(jobs).toHaveLength(1);
+      const slices = (await liveJobs()).filter(
+        (j) => (j.data as { kind?: unknown }).kind === SLICE_JOB_KIND,
+      );
+      expect(slices.filter((j) => j.data.estimateId === orphan.id).length).toBeGreaterThanOrEqual(
+        1,
+      );
+      expect(slices.every((j) => j.data.estimateId === orphan.id)).toBe(true);
+    } finally {
+      held.release();
+    }
+    await drain();
+  });
+
+  test("a batch whose jobs cannot be inserted leaves none of its estimates", async () => {
+    const { plates } = await upload({ plates: 2 });
+    await drain();
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    const insert = spyOnA1Insert(async () => {
+      throw new Error("synthetic: insert failed");
+    });
+    try {
+      await expect(estimates.queueLibraryFor(stubPrinter(A1), orca)).rejects.toThrow(
+        "synthetic: insert failed",
+      );
+      const made = await estimateIdsOf(
+        plates.map((p) => p.id),
+        A1,
+      );
+      expect(made.size).toBe(0);
+    } finally {
+      insert.mockRestore();
+      // A poll queues again any estimate left without a job, so a failure
+      // here does not leave the drain below waiting on it.
+      await estimates.pollOrca();
+    }
+    await drain();
+  });
+
+  test("while a batch's jobs are being inserted, no other connection sees its estimates", async () => {
+    await upload({ plates: 2 });
+    await drain();
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    const expected = await unestimated(A1);
+    // The plates the one batch takes, read before it makes their estimates.
+    const batch = await libraryPlatesFor(env.db, stubPrinter(A1), orca);
+    let seen = -1;
+    let options: Parameters<BossInsert>[2];
+    // The hook must not poll: the poll's own library queueing would wait on
+    // the open batch's rows, and the batch on the hook.
+    const insert = spyOnA1Insert(async (real, name, jobs, opts) => {
+      options = opts;
+      seen = (await estimateIdsOf(batch, A1, orca)).size;
+      return real(name, jobs, opts);
+    });
+    try {
+      expect(await estimates.queueLibraryFor(stubPrinter(A1), orca)).toBe(expected);
+      expect(seen).toBe(0);
+      expect(options?.db).toBeDefined();
+    } finally {
+      insert.mockRestore();
+    }
+    await drain();
+  });
+
+  test("a library of several batches keeps the batches before the one that fails", async () => {
+    await upload({ plates: 5 });
+    await drain();
+    // Listed, and the stub held, so the first A1 job waits at the slicer and
+    // every estimate and job counted below is still there (see the bulk test).
+    await env.repos.settings.savePrinters({ printers: [P1S, A1], defaultId: P1S });
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    const inBatches = createEstimates({ ...estimatesDeps(), bulkBatch: 2 });
+    // The whole library is queued oldest first, so the first batch is the
+    // two oldest plates without an A1 estimate, not necessarily this test's.
+    const order = await libraryPlatesFor(env.db, stubPrinter(A1), orca);
+    expect(order.length).toBeGreaterThanOrEqual(5);
+    let a1Inserts = 0;
+    const insert = spyOnA1Insert(async (real, name, jobs, opts) => {
+      a1Inserts += 1;
+      if (a1Inserts === 2) throw new Error("synthetic: insert failed");
+      return real(name, jobs, opts);
+    });
+    const held = stub.hold();
+    try {
+      await expect(inBatches.queueLibraryFor(stubPrinter(A1), orca)).rejects.toThrow(
+        "synthetic: insert failed",
+      );
+      const kept = await estimateIdsOf(order.slice(0, 2), A1, orca);
+      expect(kept.size).toBe(2);
+      const live = new Set((await liveJobs()).map((j) => j.data.estimateId));
+      expect([...kept].filter((id) => !live.has(id))).toEqual([]);
+      expect((await estimateIdsOf(order.slice(2), A1, orca)).size).toBe(0);
+    } finally {
+      insert.mockRestore();
+      held.release();
+    }
+    await drain();
+  });
+
+  test("two passes at once for the same printer queue each plate once", async () => {
+    await upload({ plates: 3 });
+    await drain();
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    const expected = await unestimated(A1);
+    // Listed, and the stub held, as in the test above.
+    await env.repos.settings.savePrinters({ printers: [P1S, A1], defaultId: P1S });
+    const order = await libraryPlatesFor(env.db, stubPrinter(A1), orca);
+    const held = stub.hold();
+    try {
+      const [a, b] = await Promise.all([
+        estimates.queueLibraryFor(stubPrinter(A1), orca),
+        estimates.queueLibraryFor(stubPrinter(A1), orca),
+      ]);
+      expect(a + b).toBe(expected);
+      const made = await estimateIdsOf(order, A1, orca);
+      expect(made.size).toBe(expected);
+      const jobs = (await liveJobs()).filter((j) => made.has(j.data.estimateId));
+      expect(jobs).toHaveLength(expected);
+      expect(new Set(jobs.map((j) => j.data.estimateId)).size).toBe(expected);
     } finally {
       held.release();
     }
@@ -1175,6 +1518,8 @@ describe("My printers", () => {
         () => stub.calls.length,
         (n) => n > before,
       );
+      // A stray from earlier work: it takes no place in the figure (see leftoverJob).
+      await leftoverJob(randomUUID(), A1, SLICE_PRIORITY.library);
       expect((await estimates.queueByPrinter()).get(A1)).toEqual({
         waiting: expected,
         through: expected,
@@ -1253,6 +1598,8 @@ describe("My printers", () => {
           ).length,
         (n) => n === 1,
       );
+      // A stray from earlier work: it takes no place in the figure (see leftoverJob).
+      await leftoverJob(randomUUID(), A1, SLICE_PRIORITY.library);
       const queue = await estimates.queueByPrinter();
       expect(queue.get(A1)).toEqual({ waiting: forA1, through: forA1 });
       expect(queue.get(X1C)).toEqual({ waiting: forX1C, through: forA1 + forX1C });
@@ -1305,6 +1652,8 @@ describe("My printers", () => {
           id,
         ).toBe(true);
       }
+      // A stray from earlier work: it takes no place in the figure (see leftoverJob).
+      await leftoverJob(randomUUID(), A1, SLICE_PRIORITY.library);
       // Each estimate counts once in the queue's figures: the slice running
       // now, the upload's urgent A1 slice, then the raced file's four urgent
       // copies (its library copies are not counted again).
@@ -1437,6 +1786,8 @@ describe("My printers", () => {
       // A .scad file arrives meanwhile: its render is sent as derived.ts
       // sends one, with no priority.
       expect(await boss.send(QUEUE.slicer, { kind: RENDER_KIND })).not.toBeNull();
+      // A stray from earlier work: it takes no place in the figure (see leftoverJob).
+      await leftoverJob(randomUUID(), A1, SLICE_PRIORITY.library);
       // The A1's wait counts the render, which now runs ahead of its plates.
       expect((await estimates.queueByPrinter()).get(A1)).toEqual({
         waiting: queued,
@@ -1453,6 +1804,67 @@ describe("My printers", () => {
     // The render ran straight after the held slice, before the rest of the backfill.
     expect(renderRuns).toEqual([first]);
     expect(stub.calls.length).toBeGreaterThanOrEqual(first + queued - 1);
+  });
+
+  test("a save whose poll cannot be sent still saves the list and answers", async () => {
+    await upload({ plates: 1 });
+    await drain();
+    logs.length = 0;
+    const realSend = boss.send.bind(boss) as (...args: unknown[]) => Promise<string | null>;
+    const send = vi
+      .spyOn(boss, "send")
+      .mockImplementation(((...args: unknown[]) =>
+        args[0] === QUEUE.maintenance
+          ? Promise.reject(new Error("synthetic: send failed"))
+          : realSend(...args)) as unknown as PgBoss["send"]);
+    try {
+      const saved = await estimates.savePrinters({ printers: [P1S, X1C], defaultId: P1S });
+      expect(saved.added[0]).toBeDefined();
+      expect(saved.added[0]?.printerId).toBe(X1C);
+      expect((await env.repos.settings.get()).myPrinters).toEqual([P1S, X1C]);
+      expect(logs).toContain(
+        `could not send the poll that queues the plates of ${X1C}: synthetic: send failed; the next scheduled poll, within 10 minutes, queues them`,
+      );
+    } finally {
+      send.mockRestore();
+    }
+    // The next scheduled poll queues what the failed send did not.
+    await estimates.pollOrca();
+    await drain();
+  });
+
+  test("the wait for an added printer counts the slices and renders already queued", async () => {
+    await drain();
+    const held = stub.hold();
+    try {
+      const { plates } = await upload({ plates: 3 });
+      const plateIds = plates.map((p) => p.id);
+      await until(
+        async () =>
+          (
+            await env.db
+              .selectFrom("estimates")
+              .select("id")
+              .where("status", "=", "running")
+              .execute()
+          ).length,
+        (n) => n === 1,
+      );
+      await until(
+        async () => (await queuedEstimateIds(P1S, await estimateIdsOf(plateIds, P1S))).size,
+        (n) => n === 2,
+      );
+      expect(await boss.send(QUEUE.slicer, { kind: RENDER_KIND })).not.toBeNull();
+      const saved = await estimates.savePrinters({ printers: [P1S, X1C], defaultId: P1S });
+      const added = saved.added[0];
+      expect(added).toBeDefined();
+      const queued = added?.queued ?? 0;
+      // One slice running, two queued slices and the render ahead, then its own plates.
+      expect(added?.through).toBe(1 + 3 + queued);
+    } finally {
+      held.release();
+    }
+    await drain();
   });
 
   test("removing a printer stops its pending work, and its finished numbers stay", async () => {
@@ -1479,14 +1891,19 @@ describe("My printers", () => {
         () => stub.calls.length,
         (n) => n > before,
       );
+      // Only this test's own estimates: a finished estimate's leftover job can
+      // be queued behind the held slice (#490), and the poll's library copy and
+      // an urgent copy can both be queued for one estimate, so count distinct ids.
       await until(
-        // Distinct estimates, not jobs: the poll's library copy and an urgent
-        // copy (or a recovered one) can both be queued for one estimate.
         async () =>
-          new Set(
-            (await queuedJobs())
-              .filter((j) => j.data.printerId === A1)
-              .map((j) => j.data.estimateId),
+          (
+            await queuedEstimateIds(
+              A1,
+              await estimateIdsOf(
+                plates.map((p) => p.id),
+                A1,
+              ),
+            )
           ).size,
         (n) => n === 3,
       );
@@ -1511,6 +1928,52 @@ describe("My printers", () => {
         [A1, "ok"],
       ].sort(byPrinter),
     );
+  });
+
+  test("a finished plate's leftover job is not counted as the removed printer's waiting work (#490)", async () => {
+    await estimates.savePrinters({ printers: [P1S, A1], defaultId: P1S });
+    await estimates.pollOrca();
+    await drain();
+    const done = await upload({ plates: 1 });
+    await drain();
+    const doneA1 = (await platehouseRows(plateId(done.plates, 1))).find((r) => r.printerId === A1);
+    expect(doneA1).toMatchObject({ status: "ok" });
+
+    const held = stub.hold();
+    const before = stub.calls.length;
+    try {
+      const { plates } = await upload({ plates: 3 });
+      await until(
+        () => stub.calls.length,
+        (n) => n > before,
+      );
+      // The slice is held and the queue is singleton, so this job stays queued.
+      if (doneA1 === undefined) throw new Error("the finished plate has no A1 estimate");
+      const leftoverId = await leftoverJob(doneA1.id, A1, SLICE_PRIORITY.library);
+      expect(await boss.getJobById(QUEUE.slicer, leftoverId)).toMatchObject({ state: "created" });
+      // Only this test's own estimates, counted by distinct id: a finished
+      // estimate's leftover job can queue behind the held slice (#490).
+      await until(
+        async () =>
+          (
+            await queuedEstimateIds(
+              A1,
+              await estimateIdsOf(
+                plates.map((p) => p.id),
+                A1,
+              ),
+            )
+          ).size,
+        (n) => n === 3,
+      );
+      const saved = await estimates.savePrinters({ printers: [P1S], defaultId: P1S });
+      expect(saved).toEqual({ added: [], removed: [A1] });
+      expect((await queuedJobs()).filter((j) => j.data.printerId === A1)).toEqual([]);
+      expect((await estimates.queueByPrinter()).has(A1)).toBe(false);
+    } finally {
+      held.release();
+    }
+    await drain();
   });
 
   test("reading another printer's numbers, or reordering, never starts a slice", async () => {
@@ -1706,25 +2169,386 @@ describe("My printers", () => {
   });
 });
 
+// Issue #480: a slice job is sent with the expiry the slicer's limits give
+// then. One queued under shorter limits than it finds when it runs is sent
+// again with the right expiry, before it calls the slicer.
+describe("a slice job's expiry", () => {
+  const larger: SlicerTimeouts = { ...defaultTimeouts(5), sliceSeconds: 900 };
+
+  /** Estimates whose sends are held an hour, with the limits and slicer given. */
+  function heldEstimates(
+    limits: () => SlicerTimeouts,
+    slicerClient: SlicerClient = slicer,
+  ): Estimates {
+    const heldBoss = new Proxy(boss, {
+      get(target, prop) {
+        if (prop === "send") {
+          return (name: string, data: object, options: object) =>
+            target.send(name, data, { ...options, startAfter: 3600 });
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const snapshot = (): SlicerSnapshot => ({ timeouts: limits(), sandbox: null });
+    return createEstimates({
+      db: env.db,
+      boss: heldBoss,
+      slicer: slicerClient,
+      store: env.store,
+      jobOptions: { retryDelay: 1, retryDelayMax: 1 },
+      slicerState: { current: async () => snapshot() },
+    });
+  }
+
+  /** A plate with no estimate of its own, and the Orca version to queue it for. */
+  async function barePlate() {
+    const { plates } = await upload({ plates: 1 });
+    await drain();
+    const plate = plates[0];
+    if (plate === undefined) throw new Error("no plate");
+    await sql`delete from estimates where plate_id = ${plate.id} and source = 'platehouse'`.execute(
+      env.db,
+    );
+    const orca = (await env.repos.settings.get()).lastOrcaVersion ?? "";
+    return { plateId: plate.id, orca };
+  }
+
+  async function sliceJobsOf(estimateId: string) {
+    return boss.findJobs<SlicerJob & { estimateId: string }>(QUEUE.slicer, {
+      data: { kind: SLICE_JOB_KIND, estimateId },
+    });
+  }
+
+  /** Cancels every job of the plate's estimates and removes them, so the queue is clear for the next test. */
+  async function clear(plateId: string): Promise<void> {
+    for (const row of await platehouseRows(plateId)) {
+      for (const job of await sliceJobsOf(row.id)) await boss.cancel(QUEUE.slicer, job.id);
+    }
+    await sql`delete from estimates where plate_id = ${plateId} and source = 'platehouse'`.execute(
+      env.db,
+    );
+    await drain();
+  }
+
+  test("a slice job sent with a lower expiry than the slicer's limits need is sent again, and the slicer is not called", async () => {
+    const { plateId, orca } = await barePlate();
+    let limits = defaultTimeouts(5);
+    const held = heldEstimates(() => limits);
+    try {
+      const estimate = await held.enqueuePlate(plateId, P1S, orca);
+      if (estimate === null) throw new Error("enqueuePlate queued nothing");
+      const [first] = await sliceJobsOf(estimate.id);
+      if (first === undefined) throw new Error("no slice job was sent");
+      expect(first.expireInSeconds, "expiry of the first send").toBe(
+        estimateExpireSeconds(defaultTimeouts(5)),
+      );
+      await boss.cancel(QUEUE.slicer, first.id);
+
+      limits = larger;
+      const before = stub.calls.length;
+      const handler = held.slicerJobs[SLICE_JOB_KIND];
+      if (handler === undefined) throw new Error("no slice handler");
+      await handler({
+        ...first,
+        retryCount: 1,
+        data: { ...first.data, retriesUsed: 1, requeues: 2, lostConnections: 1 },
+      } as unknown as JobWithMetadata<SlicerJob>);
+
+      const resent = (await sliceJobsOf(estimate.id)).filter((j) => j.id !== first.id);
+      expect(
+        resent.map((j) => [j.state, j.expireInSeconds, j.priority]),
+        "the jobs sent after the first",
+      ).toEqual([["created", estimateExpireSeconds(larger), first.priority]]);
+      expect(resent[0]?.data, "the resent job's data").toMatchObject({
+        estimateId: estimate.id,
+        retriesUsed: 2,
+        requeues: 2,
+        lostConnections: 1,
+      });
+      expect(stub.calls.length - before, "slice requests the stub saw").toBe(0);
+      const [row] = await platehouseRows(plateId);
+      expect(row?.status, "the estimate's status").toBe("pending");
+    } finally {
+      await clear(plateId);
+    }
+  });
+
+  test("the estimate expiry at send follows slicerState", async () => {
+    const { plateId, orca } = await barePlate();
+    try {
+      const estimate = await heldEstimates(() => larger).enqueuePlate(plateId, P1S, orca);
+      if (estimate === null) throw new Error("enqueuePlate queued nothing");
+      const jobs = await sliceJobsOf(estimate.id);
+      expect(
+        jobs.map((j) => j.expireInSeconds),
+        "expiry of each job sent",
+      ).toEqual([estimateExpireSeconds(larger)]);
+    } finally {
+      await clear(plateId);
+    }
+  });
+
+  test("slice() is given the timers from slicerState", async () => {
+    const { plateId, orca } = await barePlate();
+    const seen: Array<{ uploadMs: number; answerMs: number } | undefined> = [];
+    const recordingSlicer: SlicerClient = {
+      ...slicer,
+      slice: (request) => {
+        seen.push(request.timeouts);
+        return slicer.slice(request);
+      },
+    };
+    const held = heldEstimates(() => larger, recordingSlicer);
+    try {
+      const estimate = await held.enqueuePlate(plateId, P1S, orca);
+      if (estimate === null) throw new Error("enqueuePlate queued nothing");
+      const [job] = await sliceJobsOf(estimate.id);
+      if (job === undefined) throw new Error("no slice job was sent");
+      await boss.cancel(QUEUE.slicer, job.id);
+      const handler = held.slicerJobs[SLICE_JOB_KIND];
+      if (handler === undefined) throw new Error("no slice handler");
+      await handler(job as unknown as JobWithMetadata<SlicerJob>);
+      expect(seen, "timers slice() was given").toEqual([
+        {
+          uploadMs: larger.uploadSeconds * 1000,
+          answerMs: (larger.sliceSeconds + SLICER_MARGIN_SECONDS) * 1000,
+        },
+      ]);
+    } finally {
+      await clear(plateId);
+    }
+  });
+});
+
 describe("the time-left rate query", () => {
-  test("the time-left rate query uses its index", async () => {
+  /** The plan nodes under `plan`, itself included, following each node's `Plans`. */
+  function planNodes(plan: unknown): Array<Record<string, unknown>> {
+    if (typeof plan !== "object" || plan === null) return [];
+    const node = plan as Record<string, unknown>;
+    const children = Array.isArray(node.Plans) ? node.Plans : [];
+    return [node, ...children.flatMap(planNodes)];
+  }
+
+  test("recentSliceRateQuery is served by the estimates_rate index", async () => {
     // Migration 0016's estimates_rate index is partial and ordered, so it only
     // serves recentSliceRate while the query keeps its conditions and order.
     // Sequential scans are turned off so the query names the index whenever it can
     // serve the query, even on an almost empty table.
     const compiled = recentSliceRateQuery(env.db).compile();
+    // The bound values are written into the text because EXPLAIN needs real
+    // values, not $n placeholders. Numbers go in bare and anything else quoted.
+    // The values are the query's own constants, never user input.
     const literal = (value: unknown) =>
       typeof value === "number" ? String(value) : `'${String(value)}'`;
     const text = compiled.sql.replace(/\$(\d+)/g, (_, n) =>
       literal(compiled.parameters[Number(n) - 1]),
     );
-    const plan = await env.db.transaction().execute(async (trx) => {
+    const explained = await env.db.transaction().execute(async (trx) => {
       await sql`set local enable_seqscan = off`.execute(trx);
       const result = await sql<{
         "QUERY PLAN": unknown;
       }>`${sql.raw(`explain (format json) ${text}`)}`.execute(trx);
-      return JSON.stringify(result.rows);
+      return result.rows[0]?.["QUERY PLAN"];
     });
-    expect(plan).toContain("estimates_rate");
+    // pg parses the json column: an array of one object holding the root Plan.
+    const parsed: unknown = typeof explained === "string" ? JSON.parse(explained) : explained;
+    const root = (parsed as Array<{ Plan?: unknown }>)[0]?.Plan;
+    const indexed = planNodes(root).filter(
+      (node) =>
+        (node["Node Type"] === "Index Scan" || node["Node Type"] === "Index Only Scan") &&
+        node["Index Name"] === "estimates_rate",
+    );
+    expect(indexed, JSON.stringify(parsed)).not.toHaveLength(0);
+  });
+});
+
+// 0.1.1 refused plates that were too big for the bed. The slicer can move a
+// plate onto the bed now, so after the upgrade those estimates are sliced
+// again once (#489). Each test uploads a file of its own bytes (a nonce) and
+// looks only at its own plates. The first test leaves no -50 failure behind;
+// "runs only once" does, on purpose, and a later test's reset flag would
+// queue it again, so the first test stays first (and counts only its own
+// plate's calls).
+describe("plates refused as too big in 0.1.1", () => {
+  const tooBig = (
+    code: number,
+  ): { kind: "failed"; code: number; reason: "bed_too_small"; detail: string } => ({
+    kind: "failed",
+    code,
+    reason: "bed_too_small",
+    detail: "objects outside the bed",
+  });
+
+  /** Uploads a one-plate file whose slice the stub refuses with -50 bed_too_small. */
+  async function refusedAsTooBig() {
+    stub.onSlice(() => tooBig(-50));
+    const uploaded = await upload({ plates: 1, nonce: randomUUID() });
+    const id = plateId(uploaded.plates, 1);
+    await until(
+      () => platehouseRows(id),
+      (rows) => rows[0]?.status === "failed",
+    );
+    return { ...uploaded, id };
+  }
+
+  beforeEach(async () => {
+    await sql`update settings set bed_too_small_requeued = false`.execute(env.db);
+  });
+
+  test("queues a -50 bed_too_small estimate again, and leaves the rest alone", async () => {
+    stub.onSlice((call) => {
+      switch (call.plate) {
+        case 1:
+          return tooBig(-50);
+        case 2:
+          return tooBig(-52);
+        case 3:
+          return tooBig(-102);
+        case 4:
+          return { kind: "failed", code: -62, reason: "filament_temperature", detail: "too hot" };
+        default:
+          return { kind: "failed", code: -50, reason: "slicer_error", detail: "slicer error" };
+      }
+    });
+    const firstCall = stub.calls.length;
+    const { plates } = await upload({ plates: 5, nonce: randomUUID() });
+    await drain();
+    // Earlier tests in this file leave -50 failures of their own, which the
+    // poll queues again too, so count only the calls carrying this file's bytes.
+    const ownBytes = stub.calls[firstCall]?.bytes;
+    expect(ownBytes).toBeGreaterThan(0);
+    const before = await Promise.all(
+      [1, 2, 3, 4, 5].map(async (n) => platehouseRows(plateId(plates, n))),
+    );
+    for (const rows of before)
+      expect(rows).toEqual([expect.objectContaining({ status: "failed" })]);
+    await sql`update settings set bed_too_small_requeued = false`.execute(env.db);
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    const calls = stub.calls.length;
+    const logged = logs.length;
+
+    await estimates.pollOrca();
+    await drain();
+
+    expect(await platehouseRows(plateId(plates, 1))).toEqual([
+      expect.objectContaining({ status: "ok", movedToBed: true }),
+    ]);
+    for (const n of [2, 3, 4, 5]) {
+      expect(await platehouseRows(plateId(plates, n))).toEqual(before[n - 1]);
+    }
+    expect(stub.calls.slice(calls).filter((call) => call.bytes === ownBytes)).toEqual([
+      expect.objectContaining({ plate: 1, move: true }),
+    ]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+    // Earlier tests' -50 failures are queued too, so the count is at least 1.
+    expect(logs.slice(logged)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^queued [1-9]\d* estimate\(s\) again that the slicer had refused as too big for the bed$/,
+        ),
+      ]),
+    );
+  });
+
+  test("runs only once", async () => {
+    const first = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(first.id)).toEqual([expect.objectContaining({ status: "ok" })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+
+    const second = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(second.id)).toEqual([
+      expect.objectContaining({ status: "failed" }),
+    ]);
+  });
+
+  test("runs again after a start whose queueing threw", async () => {
+    const refused = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    await sql`create function ph_test_refuse_pending() returns trigger language plpgsql as $$ begin raise exception 'synthetic: queueing failed'; end $$`.execute(
+      env.db,
+    );
+    await sql`create trigger ph_test_refuse_pending before insert or update on estimates for each row when (new.status = 'pending') execute function ph_test_refuse_pending()`.execute(
+      env.db,
+    );
+    try {
+      await expect(estimates.pollOrca()).rejects.toThrow();
+      expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(false);
+    } finally {
+      await sql`drop trigger if exists ph_test_refuse_pending on estimates`.execute(env.db);
+      await sql`drop function if exists ph_test_refuse_pending()`.execute(env.db);
+    }
+
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(refused.id)).toEqual([expect.objectContaining({ status: "ok" })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+  });
+
+  test("waits while the sandbox is off", async () => {
+    const refused = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    try {
+      stub.setSandbox({
+        state: "off",
+        reason: "check_failed",
+        detail: "x",
+        allowUnsandboxed: true,
+      });
+      await estimates.pollOrca();
+      await drain();
+      expect(await platehouseRows(refused.id)).toEqual([
+        expect.objectContaining({ status: "failed" }),
+      ]);
+      expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(false);
+    } finally {
+      stub.setSandbox({ state: "on", reason: null, detail: null, allowUnsandboxed: false });
+    }
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(refused.id)).toEqual([expect.objectContaining({ status: "ok" })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+  });
+
+  test("waits for a slicer that can move", async () => {
+    const refused = await refusedAsTooBig();
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    const calls = stub.calls.length;
+    try {
+      // An older slicer's health has no canMove: it would refuse the plate again.
+      stub.setCanMove(false);
+      await estimates.pollOrca();
+      await drain();
+      expect(stub.calls.length).toBe(calls);
+      expect(await platehouseRows(refused.id)).toEqual([
+        expect.objectContaining({ status: "failed" }),
+      ]);
+      expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(false);
+    } finally {
+      stub.setCanMove(true);
+    }
+
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(refused.id)).toEqual([expect.objectContaining({ status: "ok" })]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
+  });
+
+  test("skips a plate whose model is in the trash", async () => {
+    const refused = await refusedAsTooBig();
+    expect(await env.repos.models.trash(refused.modelId)).toBe(true);
+    stub.onSlice(() => ({ kind: "ok", moved: true }));
+    await estimates.pollOrca();
+    await drain();
+    expect(await platehouseRows(refused.id)).toEqual([
+      expect.objectContaining({ status: "failed" }),
+    ]);
+    expect((await env.repos.settings.get()).bedTooSmallRequeued).toBe(true);
   });
 });

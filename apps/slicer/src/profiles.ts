@@ -39,6 +39,7 @@ import {
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { type LoadedBed, loadedBed } from "./bed.js";
 
 export const VENDOR = "BBL";
 export const LIBRARY = "OrcaFilamentLibrary";
@@ -309,8 +310,9 @@ function pickGeneric(candidates: string[], type: string): string | null {
 
 /**
  * Orca's Bambu generic filament profile for one filament type on one printer
- * (used when Bambu has no preset of its own for the type). Candidates: instantiable "Generic ..." presets whose
- * flattened filament_type is the type and whose compatible_printers names
+ * (used when Bambu has no preset of its own for the type). Candidates:
+ * instantiable "Generic ..." presets whose flattened filament_type is the
+ * type and whose compatible_printers names
  * the printer. Ranked: base name exactly "Generic <type>", then shorter
  * name, then name order.
  */
@@ -331,8 +333,9 @@ export function genericFilamentFor(
 
 /**
  * Bambu's own filament preset per filament type, preferred over the generic
- * one wherever Orca has it for the printer (the maintainer, 2026-11-08: "I use mostly Bambu Filaments"). The
- * mapping, which the maintainer may correct: this table is the one place it lives.
+ * one wherever Orca has it for the printer (the maintainer, 2026-11-08: "I use
+ * mostly Bambu Filaments"). The mapping, which the maintainer may correct:
+ * this table is the one place it lives.
  * Each value is a preset's base name, the part before " @".
  */
 export const BAMBU_FILAMENTS: Readonly<Record<string, string>> = Object.freeze({
@@ -672,6 +675,11 @@ export interface Profiles {
   /** Absolute path of a menu printer's flattened machine file, or null. */
   machineFile(printerId: string): string | null;
   /**
+   * A menu printer's bed rectangle and excluded area, read from its machine
+   * file when the profiles were loaded; null for a printer not on the menu.
+   */
+  bed(printerId: string): LoadedBed | null;
+  /**
    * The default filament for a type on a menu printer, or null: the slice
    * then keeps the file's own filament for that slot.
    */
@@ -698,6 +706,17 @@ export function loadProfiles(dir: string): Profiles {
       if (pick) filaments.push({ printer, type, profile: pick.profile });
     }
   }
+  const beds = new Map<string, LoadedBed>();
+  for (const [id, p] of byId) {
+    let bed: LoadedBed;
+    try {
+      bed = loadedBed(JSON.parse(readFileSync(join(dir, p.file), "utf8")));
+    } catch {
+      // Image data is trusted; a file that cannot be read is a bed that cannot take a move.
+      bed = { rect: null, exclude: null };
+    }
+    beds.set(id, bed);
+  }
   return {
     printers: manifest.printers.map(({ id, model, modelId, nozzle }) => ({
       id,
@@ -710,6 +729,7 @@ export function loadProfiles(dir: string): Profiles {
       const p = byId.get(printerId);
       return p ? join(dir, p.file) : null;
     },
+    bed: (printerId) => beds.get(printerId) ?? null,
     filamentFor: (printerId, type) => {
       if (!byId.has(printerId)) return null;
       const byType = manifest.filaments[printerId];

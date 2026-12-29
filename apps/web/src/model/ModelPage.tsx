@@ -47,7 +47,7 @@
 //   because the answer it asks for often no longer has the plate (its file
 //   was removed) or the printer (taken out of My printers). Its lifetime is
 //   set out at Refused below.
-// - Files dropped on the page go to onFiles with this model's id; main.tsx
+// - Files dropped on the page go to onFiles with this model's id; App.tsx
 //   opens the upload dialog aimed at this model, where the Combine
 //   switch is not shown. refreshKey changes when an upload round finishes,
 //   and the page loads the model again.
@@ -111,6 +111,8 @@ export interface Numbers {
 export interface PlatehouseNumbers extends Numbers {
   state: "current" | "estimating" | "stale";
   staleFor?: string;
+  /** True when the slicer moved the plate onto the bed to estimate it; the file is unchanged. */
+  movedToBed: boolean;
 }
 
 export interface PlateFailure {

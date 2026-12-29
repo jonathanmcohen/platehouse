@@ -86,6 +86,8 @@ export interface PlatehouseNumbers extends Numbers {
   state: "current" | "estimating" | "stale";
   /** For a stale set: the printer id, or "OrcaSlicer <version>", it was made for. */
   staleFor?: string;
+  /** True when the slicer moved the plate's objects onto this printer's bed to estimate it. */
+  movedToBed: boolean;
 }
 
 export interface PlateFailure {
@@ -190,8 +192,14 @@ interface EstimateRow {
   weightGrams: number | null;
   failureReason: string | null;
   failureDetail: string | null;
+  movedToBed: boolean;
   createdAt: Date;
   finishedAt: Date | null;
+}
+
+/** Only a finished estimate was moved; the column is false until the slice lands. */
+function movedToBed(row: EstimateRow): boolean {
+  return row.status === "ok" && row.movedToBed;
 }
 
 function isProfileSource(value: string | null): value is ProfileSource {
@@ -246,9 +254,14 @@ export async function plateNumbersMany(
       "weightGrams",
       "failureReason",
       "failureDetail",
+      "movedToBed",
       "createdAt",
       "finishedAt",
     ])
+    // any(array) binds one parameter however many ids there are. An in (...)
+    // list would bind one per id, change the statement text with every page
+    // size, and run into Postgres's limit of 65,535 parameters. The same goes
+    // for the filament query below.
     .where("plateId", "=", sql<string>`any(${valid}::uuid[])`)
     .orderBy("plateId")
     .orderBy("createdAt", "desc")
@@ -346,7 +359,11 @@ function numbersOfPlate(
     (r) => r.printerId === ctx.printerId && r.slicerVersion === ctx.orcaVersion,
   );
   if (wanted?.status === "ok") {
-    out.platehouse = { ...numbers(wanted, wanted.printerId), state: "current" };
+    out.platehouse = {
+      ...numbers(wanted, wanted.printerId),
+      state: "current",
+      movedToBed: movedToBed(wanted),
+    };
     return out;
   }
   if (wanted?.status === "failed") {
@@ -372,6 +389,7 @@ function numbersOfPlate(
     out.platehouse = {
       ...numbers(older, older.printerId),
       state: "stale",
+      movedToBed: movedToBed(older),
       staleFor:
         older.printerId !== ctx.printerId
           ? older.printerId
@@ -381,6 +399,7 @@ function numbersOfPlate(
     out.platehouse = {
       ...numbers(wanted, wanted.printerId),
       state: "estimating",
+      movedToBed: movedToBed(wanted),
     };
   }
   return out;

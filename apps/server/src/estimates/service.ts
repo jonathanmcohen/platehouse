@@ -80,6 +80,7 @@ import type { JobWithMetadata, PgBoss } from "pg-boss";
 import { isUuid, uuidv7 } from "../db/ids.js";
 import { inTransaction } from "../db/kysely.js";
 import type { DB } from "../db/types.js";
+import { BOSS_JOB, bossDb } from "../jobs/boss.js";
 import {
   MAINTENANCE_TASKS,
   QUEUE,
@@ -87,7 +88,6 @@ import {
   type SlicerJob,
   type SlicerJobHandlers,
 } from "../jobs/queues.js";
-import { BOSS_JOB } from "../repos/activity.js";
 import type { Estimate } from "../repos/estimates.js";
 import { createRepos, type Repos } from "../repos/index.js";
 import { PrintersChanged } from "../repos/settings.js";
@@ -180,10 +180,12 @@ export const SLICE_PRIORITY = Object.freeze({ waiting: 1, library: -1 });
  * A job waiting in the slicer queue, as slicesThrough takes it. slicesThrough
  * and this shape are kept as the reference that the live SQL queue figures
  * (queuePositions) are tested against; the app does not call them. A slice
- * carries its printer and estimate, a render or mesh job (derived.ts) neither.
+ * (slice: true) carries its printer and estimate, a render or mesh job
+ * (derived.ts) neither.
  */
 export interface QueuedWork {
   id: string;
+  slice: boolean;
   printerId?: string;
   estimateId?: string;
   priority: number;
@@ -200,16 +202,23 @@ export interface QueuedWork {
  * then the queued slices in the order pg-boss starts them, highest priority
  * first, then oldest. There is one slicer queue and it runs one slice at a
  * time for every printer, so this, not a printer's own count, is what its
- * waiting plates take. A render or mesh job on the same queue (no printerId)
- * takes its place like a slice but gives no printer a figure. Jobs waiting
- * out a retry delay are counted where they sit; a page's figure is "about".
- * An estimate with more than one job (an urgent copy of a library job, see
- * enqueue) is sliced once, by the first of them to run, so it counts once,
- * there.
+ * waiting plates take. A render or mesh job on the same queue (slice: false)
+ * always takes its place but gives no printer a figure. Jobs waiting out a
+ * retry delay are counted where they sit; a page's figure is "about".
+ *
+ * A slice takes a place only while its estimate is in pending, the set of
+ * estimates still waiting to be sliced. So these take no place: the queued
+ * copy of an estimate running now (it is already counted among the running),
+ * and a slice that ends at once when it runs, without slicing: the job left
+ * over for an estimate already finished or deleted, and a slice with no
+ * estimate or a malformed one. An estimate with more than one job (an urgent
+ * copy of a library job, see enqueue) is sliced once, by the first of them to
+ * run, so it counts once, there.
  */
 export function slicesThrough(
   jobs: ReadonlyArray<QueuedWork>,
   running: number,
+  pending: ReadonlySet<string>,
 ): Map<string, number> {
   const order = [...jobs].sort(
     (a, b) =>
@@ -221,7 +230,8 @@ export function slicesThrough(
   const seen = new Set<string>();
   let position = running;
   for (const job of order) {
-    if (job.estimateId !== undefined) {
+    if (job.slice) {
+      if (job.estimateId === undefined || !pending.has(job.estimateId)) continue;
       if (seen.has(job.estimateId)) continue;
       seen.add(job.estimateId);
     }
@@ -237,8 +247,8 @@ export interface PrinterQueue {
   waiting: number;
   /**
    * Slicer jobs that run up to and including its last waiting slice, across
-   * every printer, renders and meshes included (queuePositions); at least
-   * waiting.
+   * every printer, renders and meshes included, and a slice only while its
+   * estimate is pending (queuePositions); at least waiting.
    */
   through: number;
 }
@@ -290,6 +300,8 @@ export interface EstimatesDeps {
   jobOptions?: SliceJobOptions;
   /** SLICER_DOWN_WAIT when left out; the tests shorten it. */
   slicerDown?: SlicerDownWait;
+  /** Plates per bulk insert of the library queueing; BULK_BATCH when left out. The tests shrink it. */
+  bulkBatch?: number;
   log?: (line: string) => void;
 }
 
@@ -423,10 +435,17 @@ const DOWN_AFTER_LOST_DETAIL =
  * outage, and the poll waits on the sandbox, not on the slicer answering.
  */
 export const SANDBOX_OFF_KERNEL_DETAIL =
+  "Estimates are off on this server: its kernel does not offer the sandbox they need. Activity says why.";
+/** 0.1.1's sentence, which a server still running during the upgrade can write. */
+export const LEGACY_SANDBOX_OFF_KERNEL_DETAIL =
   "Estimates are off on this server: its kernel is older than Linux 6.12.";
 export const SANDBOX_OFF_CHECK_DETAIL =
   "Estimates are off on this server: its sandbox check failed.";
-export const SANDBOX_OFF_DETAILS = [SANDBOX_OFF_KERNEL_DETAIL, SANDBOX_OFF_CHECK_DETAIL];
+export const SANDBOX_OFF_DETAILS = [
+  SANDBOX_OFF_KERNEL_DETAIL,
+  LEGACY_SANDBOX_OFF_KERNEL_DETAIL,
+  SANDBOX_OFF_CHECK_DETAIL,
+];
 
 /** The most sandbox-off estimates one poll queues again, so the shared slicer queue is not flooded. */
 const SANDBOX_REQUEUE_LIMIT = 50;
@@ -573,6 +592,90 @@ export function recentSliceRateQuery(db: Kysely<DB>) {
     .where("finishedAt", "is not", null)
     .orderBy("finishedAt", "desc")
     .limit(RATE_SAMPLE);
+}
+
+/**
+ * The queued slicer jobs that take a place, numbered in the order pg-boss
+ * starts them (counted), shared by queuePositionsQuery and queuedAheadQuery.
+ * A job's printer and estimate are read only when they are JSON strings, so a
+ * number or an object in either names no printer or no estimate, as when the
+ * jobs are given to slicesThrough.
+ */
+function countedQueue() {
+  return sql`
+    with q as (
+      select j.id, j.priority, j.created_on,
+             coalesce(j.data->>'kind' = ${SLICE_JOB_KIND}, false) as is_slice,
+             case when jsonb_typeof(j.data->'printerId') = 'string' then j.data->>'printerId' end as printer_id,
+             case when jsonb_typeof(j.data->'estimateId') = 'string' then j.data->>'estimateId' end as estimate_id,
+             e.id is not null as estimate_pending
+        from ${BOSS_JOB} j
+        left join estimates e
+          on e.id::text = j.data->>'estimateId' and e.status = 'pending'
+       where j.name = ${QUEUE.slicer} and j.state < 'active'
+    ), firsts as (
+      select *, row_number() over (
+               partition by case when is_slice then estimate_id end
+               order by priority desc, created_on, id) as nth
+        from q
+       where not is_slice or estimate_pending
+    ), counted as (
+      select printer_id, is_slice,
+             row_number() over (order by priority desc, created_on, id) as pos
+        from firsts
+       where not is_slice or nth = 1
+    )
+  `;
+}
+
+/** The SQL behind queuePositions, kept at module level so a test can read its plan. */
+export function queuePositionsQuery() {
+  return sql<{ printerId: string; through: number }>`
+    ${countedQueue()}
+    select printer_id as "printerId", max(pos)::int as through
+      from counted
+     where is_slice and printer_id is not null
+     group by printer_id
+  `;
+}
+
+/** The SQL behind queuedAhead: how many queued slicer jobs take a place. */
+export function queuedAheadQuery() {
+  return sql<{ ahead: number }>`
+    ${countedQueue()}
+    select count(*)::int as ahead from counted
+  `;
+}
+
+/**
+ * For each printer with a slice queued, the place of its last one among the
+ * queued slicer jobs, counted from 1 (slicesThrough, worked out in SQL so no
+ * job is read into memory): highest priority first, then oldest, then by id.
+ * A job that is not a slice always counts. A slice counts only while its
+ * estimate is pending, and an estimate with several jobs counts once, at its
+ * first. A slice for an estimate running now takes no place, because that
+ * estimate is already counted among the running. One for an estimate
+ * finished or deleted, or with no estimate or a malformed one, ends at once
+ * when it runs, so it takes no place either. The estimate is matched as text
+ * (estimates.id::text), so a job's value that is not a uuid, a number or a
+ * missing key matches no row instead of failing the query. The jobs are
+ * joined to the pending estimates (a left join on the primary key, so no job
+ * is repeated), which keeps the plan one pass however large the queue gets,
+ * not a scan of the estimates for each job.
+ */
+export async function queuePositions(db: Kysely<DB>): Promise<Map<string, number>> {
+  const { rows } = await queuePositionsQuery().execute(db);
+  return new Map(rows.map((row) => [row.printerId, row.through]));
+}
+
+/**
+ * How many queued slicer jobs take a place (queuePositions' count, every
+ * printer's slices and the render and mesh jobs together); 0 when nothing is
+ * queued.
+ */
+export async function queuedAhead(db: Kysely<DB>): Promise<number> {
+  const { rows } = await queuedAheadQuery().execute(db);
+  return rows[0]?.ahead ?? 0;
 }
 
 export function createEstimates(deps: EstimatesDeps): Estimates {
@@ -739,38 +842,46 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
    * Queues every live plate that has no estimate for printer and orca;
    * returns how many. In bulk: a batch of pending estimates in one insert,
    * then their jobs in one insert, so a library of thousands is a few
-   * statements rather than several per plate. A crash between the two leaves
-   * pending estimates with no job, which recoverLost (run by every poll)
-   * sends again. A plate that another run made an estimate for meanwhile is
-   * skipped by the insert's conflict, so it is queued once.
+   * statements rather than several per plate. A batch's estimates and their
+   * jobs commit together, in one transaction, so neither a crash nor an
+   * overlapping poll's recoverLost ever sees a batch's estimates without
+   * jobs. A pass that tries the same plates meanwhile waits on the unique
+   * key, then skips them, so each plate is queued once. There is one
+   * transaction per batch, so a large library never holds one long
+   * transaction. Rejects when a batch fails, with the batches before it
+   * committed.
    */
   async function queueLibraryFor(printer: Printer, orca: string): Promise<number> {
     const plateIds = await libraryPlatesFor(db, printer, orca);
     if (plateIds.length === 0) return 0;
     const { timeouts } = await slicerState.current();
     const plan = slicePlan(timeouts);
+    const batchSize = deps.bulkBatch ?? BULK_BATCH;
     let queued = 0;
-    for (let i = 0; i < plateIds.length; i += BULK_BATCH) {
-      const batch = plateIds.slice(i, i + BULK_BATCH);
-      const { rows } = await sql<{ id: string }>`
-        insert into estimates
-          (id, plate_id, source, printer_id, printer_model_id, nozzle, slicer, slicer_version)
-        select t.id, t.plate_id, 'platehouse', ${printer.id}, ${printer.modelId},
-               ${printer.nozzle}::double precision, ${PLATEHOUSE_SLICER}, ${orca}
-        from unnest(${batch.map(() => uuidv7())}::uuid[], ${batch}::uuid[]) as t(id, plate_id)
-        on conflict on constraint estimates_key do nothing
-        returning id
-      `.execute(db);
-      if (rows.length === 0) continue;
-      await boss.insert(
-        QUEUE.slicer,
-        rows.map((row) => ({
-          data: { kind: SLICE_JOB_KIND, estimateId: row.id, printerId: printer.id },
-          priority: SLICE_PRIORITY.library,
-          ...plan,
-        })),
-      );
-      queued += rows.length;
+    for (let i = 0; i < plateIds.length; i += batchSize) {
+      const batch = plateIds.slice(i, i + batchSize);
+      queued += await db.transaction().execute(async (trx) => {
+        const { rows } = await sql<{ id: string }>`
+          insert into estimates
+            (id, plate_id, source, printer_id, printer_model_id, nozzle, slicer, slicer_version)
+          select t.id, t.plate_id, 'platehouse', ${printer.id}, ${printer.modelId},
+                 ${printer.nozzle}::double precision, ${PLATEHOUSE_SLICER}, ${orca}
+          from unnest(${batch.map(() => uuidv7())}::uuid[], ${batch}::uuid[]) as t(id, plate_id)
+          on conflict on constraint estimates_key do nothing
+          returning id
+        `.execute(trx);
+        if (rows.length === 0) return 0;
+        await boss.insert(
+          QUEUE.slicer,
+          rows.map((row) => ({
+            data: { kind: SLICE_JOB_KIND, estimateId: row.id, printerId: printer.id },
+            priority: SLICE_PRIORITY.library,
+            ...plan,
+          })),
+          { db: bossDb(trx) },
+        );
+        return rows.length;
+      });
     }
     return queued;
   }
@@ -896,19 +1007,26 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         log(`added ${printer.id} to My printers; ${queued} estimate(s) to queue`);
         queuedFor.push({ printerId: printer.id, queued });
       }
+      // Read before the poll is sent, so the figure is the work queued before
+      // this save: plates the poll queues in the same pass, for other printers
+      // or for a second added printer, are not in it.
+      const [running, ahead] = await Promise.all([runningCount(), queuedAhead(db)]);
       // The added printer's plates are queued by this poll job, and the job
       // needs the slicer to answer its health check, so while the slicer is
-      // down they wait for the next scheduled poll.
-      await boss.send(QUEUE.maintenance, { task: MAINTENANCE_TASKS.pollOrca }, { retryLimit: 0 });
-      // The poll's reestimateAll queues each listed printer's library. Plates
-      // already waiting for other printers go ahead of an added printer's.
-      const queue = await queueByPrinter();
+      // down they wait for the next scheduled poll. The list is already saved,
+      // so a send that fails is logged and the next poll queues them.
+      try {
+        await boss.send(QUEUE.maintenance, { task: MAINTENANCE_TASKS.pollOrca }, { retryLimit: 0 });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(
+          `could not send the poll that queues the plates of ${added.map((p) => p.id).join(", ")}: ${message}; the next scheduled poll, within 10 minutes, queues them`,
+        );
+      }
+      // The wait is about: this save's own plates come after the slices and
+      // renders already queued and the slice running now.
       for (const { printerId, queued } of queuedFor) {
-        out.added.push({
-          printerId,
-          queued,
-          through: Math.max(queued, queue.get(printerId)?.through ?? 0),
-        });
+        out.added.push({ printerId, queued, through: running + ahead + queued });
       }
     }
     return out;
@@ -964,6 +1082,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         failureCode: failure.code,
         failureReason: failure.reason,
         failureDetail: failure.detail.slice(0, DETAIL_CHARS),
+        movedToBed: false,
         finishedAt: sql`now()`,
       })
       .where("id", "=", estimateId)
@@ -1014,6 +1133,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
           failureCode: null,
           failureReason: null,
           failureDetail: null,
+          movedToBed: result.moved === true,
           finishedAt: sql`now()`,
         })
         .where("id", "=", estimate.id)
@@ -1068,14 +1188,6 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         .execute();
       return;
     }
-    // started_at is when this attempt began work (0011): finished_at minus it
-    // is the slicer's time on the plate, which the settings page's rate is
-    // measured from (rate.ts). A retry or a requeue sets it again here.
-    await db
-      .updateTable("estimates")
-      .set({ status: "running", attempts: sql`attempts + 1`, startedAt: sql`now()` })
-      .where("id", "=", estimate.id)
-      .execute();
     const full: Estimate = { ...estimate, filaments: [] };
     // Retries this estimate has used so far, and the connections it lost,
     // its earlier jobs' included.
@@ -1084,6 +1196,24 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
       requeues: job.data.requeues ?? 0,
       lostConnections: job.data.lostConnections ?? 0,
     };
+    // Queued under shorter limits than the slicer has now, pg-boss could
+    // expire this job while it is slicing: send it again with the expiry the
+    // limits need, and leave the slicer alone.
+    const neededExpiry = estimateExpireSeconds((await slicerState.current()).timeouts);
+    if (neededExpiry > job.expireInSeconds) {
+      await backToPending(estimate.id);
+      await sendSlice(full, job.priority, carried);
+      console.warn(`estimates: estimate ${estimate.id} sent again with a ${neededExpiry} s expiry`);
+      return;
+    }
+    // started_at is when this attempt began work (0011): finished_at minus it
+    // is the slicer's time on the plate, which the settings page's rate is
+    // measured from (rate.ts). A retry or a requeue sets it again here.
+    await db
+      .updateTable("estimates")
+      .set({ status: "running", attempts: sql`attempts + 1`, startedAt: sql`now()` })
+      .where("id", "=", estimate.id)
+      .execute();
     const waitUntil = Date.now() + slicerDown.waitMs;
     for (;;) {
       try {
@@ -1325,6 +1455,46 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
       log(`queued ${queued} estimate(s) again that a sandbox that was off had failed`);
   }
 
+  /**
+   * Queues again, once, the estimates the slicer refused as too big for the
+   * bed (-50 bed_too_small). 0.1.1 refused them before plates could be moved
+   * onto the bed, and they are stored for the same OrcaSlicer version, so
+   * nothing else would slice them again. The poll calls it only when the
+   * sandbox is on and the slicer's health says canMove: an older slicer
+   * ignores move=1 and would refuse them again, and the flag would then keep
+   * them from ever being tried. The settings flag is set after every one is queued, so a
+   * throw leaves it unset and the next poll tries again. Like the sandbox
+   * requeue it takes only plates retryEstimate can still queue, but with no
+   * limit, because it runs once.
+   */
+  async function requeueBedTooSmallOnce(orca: string): Promise<void> {
+    const { myPrinters, bedTooSmallRequeued } = await repos.settings.get();
+    if (bedTooSmallRequeued) return;
+    const failed = await db
+      .selectFrom("estimates")
+      .innerJoin("plates", "plates.id", "estimates.plateId")
+      .innerJoin("files", "files.id", "plates.fileId")
+      .innerJoin("models", "models.id", "files.modelId")
+      .select("estimates.id")
+      .where("estimates.source", "=", "platehouse")
+      .where("estimates.status", "=", "failed")
+      .where("estimates.failureReason", "=", "bed_too_small")
+      .where("estimates.failureCode", "=", -50)
+      .where("estimates.printerId", "in", myPrinters)
+      .where("estimates.slicerVersion", "=", orca)
+      .where("models.trashedAt", "is", null)
+      .where("models.purgeStartedAt", "is", null)
+      .orderBy("estimates.createdAt")
+      .orderBy("estimates.id")
+      .execute();
+    let queued = 0;
+    for (const row of failed) {
+      if (await retryEstimate(row.id, SLICE_PRIORITY.library)) queued += 1;
+    }
+    await repos.settings.update({ bedTooSmallRequeued: true });
+    log(`queued ${queued} estimate(s) again that the slicer had refused as too big for the bed`);
+  }
+
   /** The estimate ids that have a slice job queued, waiting for a retry, or running now. */
   async function estimatesWithLiveJob(): Promise<Set<string>> {
     const { rows } = await sql<{ id: string }>`
@@ -1344,6 +1514,9 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
    * one slicing now included.
    */
   async function recoverLost(): Promise<void> {
+    // Read the estimates before the jobs. queueLibraryFor commits a batch's
+    // estimates and jobs together, so this order never shows estimates without
+    // their jobs; reading jobs first would, and a duplicate job would be sent.
     const waiting = await db
       .selectFrom("estimates")
       .selectAll()
@@ -1389,43 +1562,20 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
     if (sandbox.state === "on" || (sandbox.state === "off" && sandbox.allowUnsandboxed)) {
       await requeueSandboxOffFailures(orca);
     }
+    if (sandbox.state === "on" && health.canMove === true) await requeueBedTooSmallOnce(orca);
     await reestimateAll(changed ? "orca" : "poll");
     return { orca, changed };
   }
 
-  /**
-   * For each printer with a slice queued, the place of its last one among the
-   * queued slicer jobs, counted from 1 (slicesThrough, worked out in SQL so
-   * no job is read into memory): highest priority first, then oldest, then by
-   * id; a job that is not a slice, or a slice with no estimate, always counts,
-   * and an estimate with several jobs counts once, at its first.
-   */
-  async function queuePositions(): Promise<Map<string, number>> {
-    const { rows } = await sql<{ printerId: string; through: number }>`
-      with q as (
-        select id, priority, created_on,
-               coalesce(data->>'kind' = ${SLICE_JOB_KIND}, false) as is_slice,
-               data->>'printerId' as printer_id,
-               data->>'estimateId' as estimate_id
-          from ${BOSS_JOB}
-         where name = ${QUEUE.slicer} and state < 'active'
-      ), firsts as (
-        select *, row_number() over (
-                 partition by case when is_slice then estimate_id end
-                 order by priority desc, created_on, id) as nth
-          from q
-      ), counted as (
-        select printer_id, is_slice,
-               row_number() over (order by priority desc, created_on, id) as pos
-          from firsts
-         where not is_slice or estimate_id is null or nth = 1
-      )
-      select printer_id as "printerId", max(pos)::int as through
-        from counted
-       where is_slice and printer_id is not null
-       group by printer_id
-    `.execute(db);
-    return new Map(rows.map((row) => [row.printerId, row.through]));
+  /** How many Platehouse slices are running now, for any printer. */
+  async function runningCount(): Promise<number> {
+    const row = await db
+      .selectFrom("estimates")
+      .select(sql<number>`count(*)::int`.as("n"))
+      .where("source", "=", "platehouse")
+      .where("status", "=", "running")
+      .executeTakeFirstOrThrow();
+    return row.n;
   }
 
   async function queueByPrinter(): Promise<Map<string, PrinterQueue>> {
@@ -1445,15 +1595,10 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         .groupBy("printerId")
         .execute(),
       // A slice running now, for any printer, runs before anything queued.
-      db
-        .selectFrom("estimates")
-        .select(sql<number>`count(*)::int`.as("n"))
-        .where("source", "=", "platehouse")
-        .where("status", "=", "running")
-        .executeTakeFirstOrThrow(),
+      runningCount(),
       // Render and mesh jobs too: they share the queue, and the ones ahead
       // of a printer's slices are part of its wait.
-      queuePositions(),
+      queuePositions(db),
     ]);
     return new Map(
       rows.map((r) => [
@@ -1461,7 +1606,7 @@ export function createEstimates(deps: EstimatesDeps): Estimates {
         // A printer whose only work is the slice running now is through at
         // the running count; an estimate whose job was lost (the poll queues
         // it again) still counts as its own waiting plate.
-        { waiting: r.n, through: Math.max(running.n + (positions.get(r.printerId) ?? 0), r.n) },
+        { waiting: r.n, through: Math.max(running + (positions.get(r.printerId) ?? 0), r.n) },
       ]),
     );
   }

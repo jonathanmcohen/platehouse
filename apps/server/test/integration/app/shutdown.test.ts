@@ -14,17 +14,22 @@ import { existsSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import pg from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { SHUTDOWN_DEADLINE_MS } from "../../../src/main.js";
 import { defaultWebDir } from "../../../src/web/shell.js";
-import { healthStatus, type ServerEnv, startServerEnv, until } from "../support/server.js";
+import {
+  healthStatus,
+  otherConnections,
+  type ServerEnv,
+  startServerEnv,
+  until,
+} from "../support/server.js";
 
 const MAIN = fileURLToPath(new URL("../../../src/main.ts", import.meta.url));
 const HOOKS = pathToFileURL(fileURLToPath(new URL("../../support/ts-hooks.ts", import.meta.url)));
 
 let env: ServerEnv;
-let child: ChildProcess | undefined;
+const children = new Set<ChildProcess>();
 let output = "";
 
 beforeAll(async () => {
@@ -32,23 +37,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
   await env?.stop();
 });
-
-/** Connections to the server's database other than the one asking. */
-async function otherConnections(): Promise<number> {
-  const client = new pg.Client({ connectionString: env.dbUrl });
-  await client.connect();
-  try {
-    const { rows } = await client.query<{ n: number }>(
-      "select count(*)::int as n from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()",
-    );
-    return rows[0]?.n ?? -1;
-  } finally {
-    await client.end();
-  }
-}
 
 describe("the server process", () => {
   test("SIGTERM exits 0 within 30 s with nothing left running", async () => {
@@ -56,7 +49,7 @@ describe("the server process", () => {
       env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env.env },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    child = proc;
+    children.add(proc);
     proc.stdout?.on("data", (chunk: Buffer) => {
       output += chunk.toString("utf8");
     });
@@ -84,7 +77,7 @@ describe("the server process", () => {
     }
     expect(proc.exitCode, output.slice(-4000)).toBeNull();
     expect(await healthStatus(env), output.slice(-4000)).toBe(upStatus);
-    expect(await otherConnections()).toBeGreaterThan(0);
+    expect(await otherConnections(env)).toBeGreaterThan(0);
 
     const sent = Date.now();
     proc.kill("SIGTERM");
@@ -100,7 +93,7 @@ describe("the server process", () => {
     // Postgres may list a backend for a moment after its client has gone.
     expect(
       await until(
-        () => otherConnections(),
+        () => otherConnections(env),
         (n) => n === 0,
         5_000,
       ),
@@ -128,6 +121,7 @@ describe("the server process", () => {
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    children.add(proc);
     for (const stream of [proc.stdout, proc.stderr]) {
       stream?.on("data", (chunk: Buffer) => {
         log += chunk.toString("utf8");
@@ -138,12 +132,20 @@ describe("the server process", () => {
     );
     try {
       // Start-up is in migrate once the silent database has accepted a
-      // connection, and the signal handlers exist by then.
-      await until(
-        async () => sockets.size,
-        (n) => n > 0,
-        60_000,
-      );
+      // connection, and the signal handlers exist by then. A process that
+      // exits or is killed first ends the wait at once. The waits (60 s, then
+      // 10 s) leave 10 s of the 80 s for the cleanup below.
+      try {
+        await until(
+          async () => sockets.size > 0 || proc.exitCode !== null || proc.signalCode !== null,
+          (reached) => reached,
+          60_000,
+        );
+      } catch (error) {
+        throw new Error(
+          `the server did not reach the database: ${String(error)}\n${log.slice(-4000)}`,
+        );
+      }
       expect(proc.exitCode, log.slice(-4000)).toBeNull();
       proc.kill("SIGTERM");
       const result = await Promise.race([
@@ -156,5 +158,5 @@ describe("the server process", () => {
       for (const socket of sockets) socket.destroy();
       await new Promise((resolve) => silent.close(resolve));
     }
-  }, 30_000);
+  }, 80_000);
 });

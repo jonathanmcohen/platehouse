@@ -28,7 +28,19 @@
 //   node base-images.mjs latest-node <major> <index.json> [<current>]
 //                                       the newest <major>.x release, or
 //                                       <current> when that is newer
-//   node base-images.mjs node-sha <SHASUMS256.txt> <file>
+//   node base-images.mjs keyring-url    prints NODE_KEYRING_URL, the Node
+//                                       release keyring at the pinned commit
+//   node base-images.mjs keyring-main-url
+//                                       prints NODE_KEYRING_MAIN_URL, the same
+//                                       keyring on the main branch
+//   node base-images.mjs keyring-drift <file>
+//                                       prints same when <file> has the pinned
+//                                       keyring's sha256, changed when not
+//   node base-images.mjs node-sha-signed <SHASUMS256.txt.asc> <keyring> <file>
+//                                       checks the signed list with gpgv
+//                                       against the keyring (which must have
+//                                       the pinned sha256), then prints the
+//                                       sha256 it lists for <file>
 //   node base-images.mjs rewrite        rewrites the pins from NEXT_APP_BASE,
 //                                       NEXT_UBUNTU_BASE, NEXT_NODE_VERSION,
 //                                       NEXT_NODE_SHA and NEXT_DATE
@@ -42,8 +54,10 @@
 // stdout only what the workflow reads; messages go to stderr.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const APP_DOCKERFILE = "docker/app.Dockerfile";
@@ -58,6 +72,39 @@ export const DIGEST_FILES = [APP_DOCKERFILE, SLICER_DOCKERFILE, GATE_DOCKERFILE,
 // Every file the weekly run reads and may rewrite: the digest files and the
 // three that name only the Node release.
 export const FILES = [...DIGEST_FILES, NODE_VERSION_FILE, E2E_COMPOSE, ROOT_README];
+
+// Node signs SHASUMS256.txt (SHASUMS256.txt.asc) with a releaser's key. The
+// keys of the active releasers are in nodejs/release-keys, as one keyring
+// gpgv reads; this pins that keyring to a commit and its sha256. Move both,
+// in a reviewed pull request, when Node has a new releaser (RELEASING.md,
+// "Node release keys").
+export const NODE_RELEASE_KEYS_COMMIT = "aa9c60e03ede6da1e133786ee621a6083b3a5e71";
+export const NODE_RELEASE_KEYRING_SHA256 =
+  "1a27df3b391ebb75841536d27cc649c2baca2b8ad6588eb035b42e492c7bfab7";
+export const NODE_KEYRING_URL = `https://raw.githubusercontent.com/nodejs/release-keys/${NODE_RELEASE_KEYS_COMMIT}/gpg-only-active-keys/pubring.kbx`;
+// The same keyring as nodejs/release-keys has it now. It is only compared with
+// the pin, so the weekly run can say the pin is behind; gpgv never reads it.
+// A key may have been removed because it was compromised, so a pull request
+// that moves Node must not be merged until the pin has moved. Once the rotation
+// is merged, close any that is already open, start a new base-images run by hand
+// from main (not Re-run, which uses the old pin), and merge only one opened by
+// that run or a later one.
+export const NODE_KEYRING_MAIN_URL =
+  "https://raw.githubusercontent.com/nodejs/release-keys/main/gpg-only-active-keys/pubring.kbx";
+// The primary key fingerprints in that keyring, each one checked against the
+// Release keys list of the nodejs/node README. A list is accepted only with
+// exactly one good signature by one of these, and a key change shows in the
+// diff here, where the binary keyring cannot.
+export const NODE_RELEASE_KEY_FINGERPRINTS = [
+  "5BE8A3F6C8A5C01D106C0AD820B1A390B168D356",
+  "DD792F5973C6DE52C432CBDAC77ABFA00DDBF2B7",
+  "F97B429D4DB00B9643F6A4C645D265CD0412B8B5",
+  "890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4",
+  "C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C",
+  "108F52B48DB57BB0CC439B2997B01419BD92F80A",
+  "655F3B5C1FB3FA8D1A0CA6BDE4A7D232B936D2FD",
+  "A363A499291CBBC940DD62E41F10027AF002F8B0",
+];
 
 const SHA256 = /^[0-9a-f]{64}$/;
 const VERSION = /^\d+\.\d+\.\d+$/;
@@ -335,6 +382,110 @@ export function nodeSha(shasumsText, file) {
   return hits[0][1];
 }
 
+// Text as workflow-command text: %, CR and LF encoded, so a refusal stays one
+// ::error:: line. The command line applies it, once, to every ::error:: text.
+const commandText = (s) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+
+// Status lines that refuse a list even beside a good signature: gpgv has no
+// trust model and exits 0 for a good signature from an expired or revoked
+// key, so only these say so.
+const REFUSED_STATUS = ["EXPKEYSIG", "REVKEYSIG", "EXPSIG", "BADSIG", "ERRSIG", "NO_PUBKEY"];
+
+// The clear text of a signed SHASUMS256.txt.asc, once gpgv has checked its
+// signature against the keyring at keyringPath, whose sha256 must be
+// keyringSha256. The keyring is read once, and gpgv reads a 0600 copy of the
+// hashed bytes in its private home, not the caller's file. gpgv writes the
+// clear text as it reads, before it rejects a file, so its output is used only
+// when gpgv exits 0 and its status lines (--status-fd) hold exactly one
+// VALIDSIG whose primary key fingerprint is in fingerprints, and none of
+// REFUSED_STATUS. Throws when the keyring is not the pinned one (before gpgv
+// runs), when the list claims a signer not in the keyring (naming the claimed
+// key), when the signature does not verify, when
+// the key has expired or been revoked, when the signer is not allowed, or when
+// gpgv is not installed.
+export function verifySignedShasums({
+  ascPath,
+  keyringPath,
+  keyringSha256 = NODE_RELEASE_KEYRING_SHA256,
+  fingerprints = NODE_RELEASE_KEY_FINGERPRINTS,
+  gpgv = "gpgv",
+}) {
+  const keyring = readFileSync(keyringPath);
+  const got = createHash("sha256").update(keyring).digest("hex");
+  if (got !== keyringSha256) {
+    throw new Error(
+      `the Node release keyring ${keyringPath} has sha256 ${got}, not the pinned ${keyringSha256} (NODE_RELEASE_KEYRING_SHA256)`,
+    );
+  }
+  const home = mkdtempSync(join(tmpdir(), "gpgv-"));
+  try {
+    const copy = join(home, "node-release-keys");
+    writeFileSync(copy, keyring, { mode: 0o600, flag: "wx" });
+    // An absolute keyring path: gpgv looks for a bare name in its home.
+    const r = spawnSync(
+      gpgv,
+      ["--homedir", home, "--status-fd", "3", "--keyring", copy, "--output", "-", resolve(ascPath)],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe", "pipe"],
+        env: { ...process.env, LC_ALL: "C" },
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    );
+    if (r.error?.code === "ENOENT") {
+      throw new Error(`${gpgv} could not start: gpgv is not installed`);
+    }
+    if (r.error) throw new Error(`gpgv failed to run: ${r.error.message}`);
+    const status = (r.output[3] ?? "")
+      .split("\n")
+      .filter((l) => l.startsWith("[GNUPG:] "))
+      .map((l) => l.slice("[GNUPG:] ".length).split(" "));
+    const noKey = status.find((s) => s[0] === "NO_PUBKEY");
+    if (noKey) {
+      // ERRSIG's 7th field is the issuer fingerprint the signature carries,
+      // when it carries one: whatever its maker wrote, and maybe a subkey's.
+      // NO_PUBKEY names the long key ID.
+      const errsig = status.find((s) => s[0] === "ERRSIG");
+      const signer = errsig?.[7] && errsig[7] !== "-" ? errsig[7] : (noKey[1] ?? "unknown");
+      throw new Error(
+        `SHASUMS256.txt.asc claims to be signed by key ${signer} (the signature's issuer field; may be a subkey; not verified), which is not in the pinned Node release keyring. Follow RELEASING.md, "Node release keys". Never take a commit, a sha256 or a fingerprint from a pull request, an issue or this log.`,
+      );
+    }
+    if (r.status !== 0) {
+      const last = (r.stderr ?? "").trim().split("\n").slice(-3).join(" | ");
+      throw new Error(
+        `SHASUMS256.txt.asc does not verify (gpgv exit ${r.status ?? r.signal}): ${last}`,
+      );
+    }
+    const refused = [...new Set(status.map((s) => s[0]).filter((k) => REFUSED_STATUS.includes(k)))];
+    if (refused.length > 0) {
+      throw new Error(
+        `SHASUMS256.txt.asc is refused: gpgv reported ${refused.join(", ")} (an expired, revoked, bad or unchecked signature or key)`,
+      );
+    }
+    const valid = status.filter((s) => s[0] === "VALIDSIG");
+    if (valid.length !== 1) {
+      throw new Error(
+        `SHASUMS256.txt.asc has ${valid.length} good signatures, not 1, so it is refused`,
+      );
+    }
+    const primary = valid[0][10] ?? "";
+    if (!fingerprints.includes(primary)) {
+      throw new Error(
+        `SHASUMS256.txt.asc is signed by key ${primary}, which is in the keyring but not in NODE_RELEASE_KEY_FINGERPRINTS, so it is refused. Follow RELEASING.md, "Node release keys".`,
+      );
+    }
+    return r.stdout;
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+// Whether these keyring bytes are no longer the pinned keyring.
+export function keyringMoved(bytes, pinned = NODE_RELEASE_KEYRING_SHA256) {
+  return createHash("sha256").update(bytes).digest("hex") !== pinned;
+}
+
 // The git grep that lists the tracked files naming one of the digests, other
 // than the four pinned files and CHANGELOG.md (whose history may name old pins).
 export function grepArgs(hexes) {
@@ -364,7 +515,7 @@ export function leftovers(root, hexes) {
 
 const usage = () => {
   process.stderr.write(
-    "usage: node base-images.mjs read | latest-node <major> <index.json> [<current>] | node-sha <SHASUMS256.txt> <file> | rewrite | leftovers <sha256>...\n",
+    "usage: node base-images.mjs read | latest-node <major> <index.json> [<current>] | keyring-url | keyring-main-url | keyring-drift <file> | node-sha-signed <SHASUMS256.txt.asc> <keyring> <file> | rewrite | leftovers <sha256>...\n",
   );
   process.exit(2);
 };
@@ -400,9 +551,25 @@ function main([cmd, ...args]) {
       );
       return;
     }
-    case "node-sha": {
-      if (args.length !== 2) usage();
-      process.stdout.write(`${nodeSha(readFileSync(args[0], "utf8"), args[1])}\n`);
+    case "keyring-url": {
+      if (args.length > 0) usage();
+      process.stdout.write(`${NODE_KEYRING_URL}\n`);
+      return;
+    }
+    case "keyring-main-url": {
+      if (args.length > 0) usage();
+      process.stdout.write(`${NODE_KEYRING_MAIN_URL}\n`);
+      return;
+    }
+    case "keyring-drift": {
+      if (args.length !== 1) usage();
+      process.stdout.write(keyringMoved(readFileSync(args[0])) ? "changed\n" : "same\n");
+      return;
+    }
+    case "node-sha-signed": {
+      if (args.length !== 3) usage();
+      const text = verifySignedShasums({ ascPath: args[0], keyringPath: args[1] });
+      process.stdout.write(`${nodeSha(text, args[2])}\n`);
       return;
     }
     case "rewrite": {
@@ -417,7 +584,7 @@ function main([cmd, ...args]) {
       };
       for (const [k, v] of Object.entries(next)) {
         if (!v) {
-          process.stderr.write(`::error::the NEXT_ value for ${k} is not set\n`);
+          process.stderr.write(`::error::${commandText(`the NEXT_ value for ${k} is not set`)}\n`);
           process.exit(2);
         }
       }
@@ -431,7 +598,7 @@ function main([cmd, ...args]) {
       const found = leftovers(root, args);
       if (found.length > 0) {
         process.stderr.write(
-          `::error::these files name a base image or Node digest the rewrite moved, which only ${DIGEST_FILES.join(", ")} may: the weekly base-images run would leave them behind and stop before it pushes. Move the copy to the pin, or teach .github/scripts/base-images.mjs about it:\n${found.join("\n")}\n`,
+          `::error::${commandText(`these files name a base image or Node digest the rewrite moved, which only ${DIGEST_FILES.join(", ")} may: the weekly base-images run would leave them behind and stop before it pushes. Move the copy to the pin, or teach .github/scripts/base-images.mjs about it:\n${found.join("\n")}`)}\n`,
         );
         process.exit(1);
       }
@@ -447,7 +614,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     main(process.argv.slice(2));
   } catch (e) {
-    process.stderr.write(`::error::${e instanceof Error ? e.message : String(e)}\n`);
+    process.stderr.write(`::error::${commandText(e instanceof Error ? e.message : String(e))}\n`);
     process.exit(1);
   }
 }

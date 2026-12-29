@@ -197,7 +197,7 @@ export interface IngestInput {
   target: IngestTarget;
   /**
    * The new file row's id; a fresh UUIDv7 when left out. The inbox watcher
-   * (inbox/watch.ts) chooses it, so that after a lost answer it can look up
+   * (inbox/ids.ts) chooses it, so that after a lost answer it can look up
    * the row its own attempt wrote and no other. An id already taken fails at
    * the insert, as ingest_failed, and saves nothing.
    */

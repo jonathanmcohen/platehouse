@@ -27,9 +27,14 @@
 //
 // A download redirect to a private, loopback or link-local address, or to a
 // name that only resolves on a local network, is refused. A Manyfold whose
-// object store is on the LAN names it with --allow-redirect-host <host>
-// (repeatable), else MANYFOLD_ALLOW_REDIRECT_HOSTS (comma-separated); only
-// that privacy check is skipped for it, never the https, token or hop rules.
+// object store is on the LAN names it with --allow-redirect-host <host> or
+// <host>:<port> (no port means 443; an IPv6 address with a port is in
+// brackets; repeat the flag for each host), with
+// MANYFOLD_ALLOW_REDIRECT_HOSTS (comma-separated), or both: every flag and
+// every entry of the variable are merged into one list. A loopback,
+// link-local or unspecified address, or a common loopback alias such as
+// localhost.localdomain, cannot be allowed. Only the privacy check is
+// skipped for an allowed host, never the https, token or hop rules.
 //
 // It reads Manyfold with one read-scoped token and writes to Platehouse only
 // through the Public API v1, with a Platehouse API token. A dry run is the
@@ -80,7 +85,7 @@ import {
   type Platehouse,
   type PlatehouseModel,
 } from "./platehouse.js";
-import { normaliseAllowedHost } from "./private-host.js";
+import { type AllowedHost, type AllowedHostRefusal, parseAllowedHost } from "./private-host.js";
 import { cleanText, createRedactor, type Redactor } from "./redact.js";
 import {
   exitCode,
@@ -109,7 +114,7 @@ const CREDENTIALS = ["MANYFOLD_CLIENT_ID", "MANYFOLD_CLIENT_SECRET", "PLATEHOUSE
 export const USAGE = [
   "usage: platehouse-import --manyfold <url> --platehouse <url> [--apply] [--model <id>]",
   "         [--download-idle-timeout <seconds>] [--upload-idle-timeout <seconds>]",
-  "         [--allow-redirect-host <host>]...",
+  "         [--allow-redirect-host <host>[:<port>]]...",
   "  --manyfold and --platehouse are the https addresses of Manyfold and Platehouse;",
   "  without a flag, MANYFOLD_BASE or PLATEHOUSE_BASE is read. Neither has a default.",
   "  Set MANYFOLD_CLIENT_ID, MANYFOLD_CLIENT_SECRET and PLATEHOUSE_TOKEN in the environment.",
@@ -117,8 +122,11 @@ export const USAGE = [
   "  --download-idle-timeout <seconds>, or MANYFOLD_DOWNLOAD_IDLE_TIMEOUT, fails a file download",
   `  that receives nothing for that long (default ${DEFAULT_DOWNLOAD_IDLE_MS / 1000}); a slow download that keeps receiving never times out.`,
   "  A download redirect to a private, loopback or link-local address, to a name without a dot, or",
-  "  to one ending .local, .localhost, .home.arpa, .internal or .localdomain is refused. --allow-redirect-host <host> (repeatable), or MANYFOLD_ALLOW_REDIRECT_HOSTS",
-  "  (comma-separated), allows one such host, e.g. a MinIO on your network.",
+  "  to one ending .local, .localhost, .home.arpa, .internal or .localdomain is refused.",
+  "  --allow-redirect-host <host>[:<port>], or MANYFOLD_ALLOW_REDIRECT_HOSTS (comma-separated),",
+  "  allows one such host, e.g. a MinIO on your network. With no port it means 443; an IPv6",
+  "  address with a port goes in brackets, as [fd00::1]:9000. Loopback, link-local and",
+  "  unspecified addresses cannot be allowed. Repeat the flag for each host.",
   "  --upload-idle-timeout <seconds>, or PLATEHOUSE_UPLOAD_IDLE_TIMEOUT, fails a file upload",
   `  that Platehouse takes nothing of for that long (default ${DEFAULT_UPLOAD_IDLE_MS / 1000}); a slow upload that keeps going never times out.`,
 ].join("\n");
@@ -314,7 +322,8 @@ function dryRun(plan: ModelPlan, base: { manyfoldId: string; name: string }): Mo
 async function importModel(
   ctx: Context,
   entry: { id: string; url: string; name: string },
-): Promise<ModelResult> {
+): Promise<{ result: ModelResult; stop: string | null }> {
+  const done = (result: ModelResult) => ({ result, stop: null });
   const fallback = { manyfoldId: entry.id, name: entry.name, newModel: false, files: [] };
   let source: SourceModel;
   let existing: PlatehouseModel | undefined;
@@ -323,25 +332,28 @@ async function importModel(
     source = await sourceOf(ctx.manyfold, model, ctx.nameOf);
     existing = await ctx.platehouse.findByExternalRef(externalRefFor(source.id));
   } catch (error) {
-    if (error instanceof TokenRenewalError) throw error;
-    return { ...fallback, outcome: "failed", reason: message(error) };
+    if (error instanceof TokenRenewalError) {
+      const stop = message(error);
+      return { result: { ...fallback, outcome: "failed", reason: stop }, stop };
+    }
+    return done({ ...fallback, outcome: "failed", reason: message(error) });
   }
   if (source.name.trim() === "") {
-    return { ...fallback, outcome: "failed", reason: "the Manyfold model has no name" };
+    return done({ ...fallback, outcome: "failed", reason: "the Manyfold model has no name" });
   }
   let plan = planModel(source, existing);
   const base = { manyfoldId: source.id, name: source.name };
   if (plan.refused !== null) {
     // Platehouse would refuse the create with 400 (plan.ts), in either mode.
-    return {
+    return done({
       ...base,
       newModel: false,
       outcome: "failed",
       reason: `cannot be made in Platehouse: ${plan.refused}`,
       files: plannedRows(plan, "the model cannot be made"),
-    };
+    });
   }
-  if (ctx.mode === "dry run") return dryRun(plan, base);
+  if (ctx.mode === "dry run") return done(dryRun(plan, base));
 
   let modelId: string;
   let newModel = false;
@@ -349,13 +361,13 @@ async function importModel(
     try {
       const made = await ctx.platehouse.createModel(plan.create);
       if ("exists" in made) {
-        return {
+        return done({
           ...base,
           newModel: false,
           outcome: "skipped",
           reason: "in Platehouse's trash; not imported again (restore it there to finish it)",
           files: plannedRows(plan, "its model is in Platehouse's trash"),
-        };
+        });
       }
       if ("found" in made) {
         // Not made by this POST, and it may already hold files: plan against
@@ -368,13 +380,13 @@ async function importModel(
         newModel = true;
       }
     } catch (error) {
-      return {
+      return done({
         ...base,
         newModel: false,
         outcome: "failed",
         reason: `could not make the model: ${message(error)}`,
         files: plannedRows(plan, "the model could not be made"),
-      };
+      });
     }
   } else if (existing !== undefined) {
     modelId = existing.id;
@@ -402,7 +414,8 @@ async function importModel(
   }
 
   const files: FileRow[] = [];
-  for (const f of plan.files) {
+  let stop: string | null = null;
+  for (const [i, f] of plan.files.entries()) {
     const { filename, contentSize } = f.file;
     if (f.action !== "import" || contentSize === null) {
       files.push(...plannedRows({ ...plan, files: [f] }));
@@ -413,7 +426,18 @@ async function importModel(
       // A SizeMismatch's message starts with SIZE_MISMATCH.
       bytes = await ctx.manyfold.download(f.file.contentUrl, contentSize);
     } catch (error) {
-      if (error instanceof TokenRenewalError) throw error;
+      if (error instanceof TokenRenewalError) {
+        // Every file after this one would fail the same way: the rest are
+        // listed as not attempted, and the run stops after this model.
+        stop = message(error);
+        files.push(row(filename, contentSize, "failed", { reason: stop }));
+        for (const later of plan.files.slice(i + 1)) {
+          files.push(
+            ...plannedRows({ ...plan, files: [later] }, "the run stopped before this file"),
+          );
+        }
+        break;
+      }
       files.push(row(filename, contentSize, "failed", { reason: message(error) }));
       continue;
     }
@@ -435,10 +459,16 @@ async function importModel(
       files.push(row(filename, contentSize, "failed", { reason: `upload: ${message(error)}` }));
     }
   }
-  return noting(
+  const result = noting(
     outcomeOf({ ...base, newModel, files }, changed, problems, "nothing missing"),
     plan,
   );
+  if (stop !== null) {
+    // The stop comes first; the reasons the row was built with stay after it.
+    const reason = result.reason === null ? stop : `${stop}; ${result.reason}`;
+    return { result: { ...result, outcome: "failed", reason }, stop };
+  }
+  return done(result);
 }
 
 export async function run(options: RunOptions): Promise<RunResult> {
@@ -522,7 +552,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
 
     // Hosts a download redirect may go to though they are private: every
     // flag and every entry of the variable.
-    const allowRedirectHosts: string[] = [];
+    const allowRedirectHosts: AllowedHost[] = [];
     const fromEnvHosts = (options.env.MANYFOLD_ALLOW_REDIRECT_HOSTS ?? "").trim();
     const redirectEntries = [
       ...args.allowRedirect.map((value) => ({ value, source: "--allow-redirect-host" })),
@@ -534,14 +564,29 @@ export async function run(options: RunOptions): Promise<RunResult> {
           source: "MANYFOLD_ALLOW_REDIRECT_HOSTS",
         })),
     ];
+    // Each message names the flag or variable, never the value.
+    const refusals: Record<AllowedHostRefusal, string> = {
+      malformed: "takes a host name or address, or host:port, with no scheme or path",
+      port: "takes a port from 1 to 65535, in digits",
+      local: "cannot allow a loopback, link-local or unspecified address",
+      wildcard: "takes one host, with no wildcard",
+      brackets: "takes brackets only around an IPv6 address",
+    };
     let badHost = false;
     for (const { value, source } of redirectEntries) {
-      const host = normaliseAllowedHost(value);
-      if (host === null) {
-        err(`${source} takes a host name or address, with no scheme, port or path`);
+      // The variable is split on commas above; a comma in a flag is a
+      // mistake, so say how to give several hosts.
+      if (source === "--allow-redirect-host" && value.includes(",")) {
+        err("--allow-redirect-host takes one host; repeat the flag for each host");
+        badHost = true;
+        continue;
+      }
+      const allowed = parseAllowedHost(value);
+      if ("refused" in allowed) {
+        err(`${source} ${refusals[allowed.refused]}`);
         badHost = true;
       } else {
-        allowRedirectHosts.push(host);
+        allowRedirectHosts.push(allowed);
       }
     }
     if (badHost) {
@@ -655,13 +700,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
     let stopped: string | null = null;
     for (const [i, entry] of entries.entries()) {
       let result: ModelResult;
-      let stop = false;
+      let stop: string | null = null;
       try {
-        result = await importModel(ctx, entry);
+        ({ result, stop } = await importModel(ctx, entry));
       } catch (error) {
-        // A token that cannot be renewed ends the run: every model left
-        // would fail the same way. This model is reported, then the summary.
-        stop = error instanceof TokenRenewalError;
         result = {
           manyfoldId: entry.id,
           name: entry.name,
@@ -670,11 +712,16 @@ export async function run(options: RunOptions): Promise<RunResult> {
           newModel: false,
           files: [],
         };
-        if (stop) stopped = message(error);
       }
+      // A token that cannot be renewed ends the run: every model left would
+      // fail the same way. The model is reported with what it did, then the
+      // summary.
       report.models.push(result);
       for (const line of modelLines(result, i, entries.length)) out(line);
-      if (stop) break;
+      if (stop !== null) {
+        stopped = stop;
+        break;
+      }
     }
     out("");
     for (const line of summaryLines(report)) out(line);

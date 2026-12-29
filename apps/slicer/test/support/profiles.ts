@@ -82,6 +82,8 @@ export function profileTree(): string {
     from: "system",
     instantiation: "false",
     printable_height: "250",
+    printable_area: ["0x0", "256x0", "256x256", "0x256"],
+    bed_exclude_area: ["0x0", "18x0", "18x28", "0x28"],
   });
   put(root, "BBL/machine/Bambu Lab P1S 0.4 nozzle.json", {
     type: "machine",
@@ -108,6 +110,9 @@ export function profileTree(): string {
     instantiation: "true",
     printer_model: "Bambu Lab A1",
     nozzle_diameter: ["0.4"],
+    // Stands in for a smaller bed than the P1S's.
+    printable_area: ["0x0", "180x0", "180x180", "0x180"],
+    bed_exclude_area: ["0x0"],
     default_print_profile: "0.20mm Standard @BBL A1",
   });
   put(root, "BBL/machine/Bambu Lab Retired 0.4 nozzle.json", {

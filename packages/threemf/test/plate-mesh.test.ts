@@ -14,8 +14,10 @@ import {
   PlateMeshError,
   type PlateMeshProblem,
   ReadUnavailable,
+  readPlateFootprint,
   readPlateMesh,
 } from "../src/index.js";
+import { transformOf } from "../src/plate-mesh.js";
 import { buildZip, writeTmp, type ZipEntry } from "./support/fixture-builder.js";
 import {
   boxMesh,
@@ -28,6 +30,7 @@ import {
   moved,
   projectJson,
   type SettingsObject,
+  type SettingsPart,
   type SettingsPlate,
   settingsXml,
 } from "./support/plate-models.js";
@@ -306,6 +309,245 @@ describe("readPlateMesh on a split file (meshes in 3D/Objects/*.model)", () => {
   });
 });
 
+describe("part names", () => {
+  /** A part whose object 1 is a box of `size` mm. */
+  const boxPart = (name: string, size: number): ZipEntry => ({
+    name,
+    data: modelXml([meshObject(1, boxMesh(size))], null),
+  });
+  /**
+   * A p:path can be on a component or on the build item itself, and a build
+   * item is found for the plate either as every item (settings with no plate
+   * blocks) or by a plate block's model instance.
+   */
+  const VIAS = ["component", "item", "plate item"] as const;
+
+  /**
+   * A file whose build item names object 1 of the part at `path`, through a
+   * component of root object 10 or through the item itself, which with
+   * "plate item" a plate block places. With `plain`, a 5 mm box in the root
+   * is placed too.
+   */
+  function naming(
+    path: string,
+    parts: ZipEntry[],
+    via: (typeof VIAS)[number],
+    plain = false,
+  ): string {
+    const resources: string[] = [];
+    const build: string[] = [];
+    if (via === "component") {
+      resources.push(componentObject(10, [{ objectId: 1, path }]));
+      build.push(buildItem(10));
+    } else {
+      build.push(`<item objectid="1" p:path="${path}" printable="1"/>`);
+    }
+    if (plain) {
+      resources.push(meshObject(20, boxMesh(5)));
+      build.push(buildItem(20, moved(200, 0)));
+    }
+    const instances: Array<[number, number]> = plain
+      ? [
+          [1, 0],
+          [20, 0],
+        ]
+      : [[1, 0]];
+    const plates = via === "plate item" ? [{ index: 1, instances }] : [];
+    return file([
+      { name: ROOT, data: modelXml(resources, build) },
+      { name: SETTINGS, data: settingsXml([], plates) },
+      { name: PROJECT, data: projectJson(["#C12E1F"]) },
+      ...parts,
+    ]);
+  }
+
+  /** The size of each piece shown: the largest coordinate of its box. */
+  const sizesOf = async (path: string): Promise<number[]> =>
+    (await readPlateMesh(path, 1)).pieces.map((p) => Math.max(...p.positions));
+
+  it("a raw UTF-8 path finds a raw UTF-8 entry", async () => {
+    for (const via of VIAS) {
+      const path = naming("/3D/Objects/été.model", [boxPart("3D/Objects/été.model", 10)], via);
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("a percent-encoded path finds a raw UTF-8 entry", async () => {
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/%C3%A9t%C3%A9.model",
+        [boxPart("3D/Objects/été.model", 10)],
+        via,
+      );
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("lowercase hex works the same", async () => {
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/%c3%a9t%c3%a9.model",
+        [boxPart("3D/Objects/été.model", 10)],
+        via,
+      );
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("a raw path finds a percent-encoded entry", async () => {
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/été.model",
+        [boxPart("3D/Objects/%C3%A9t%C3%A9.model", 10)],
+        via,
+      );
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("a path differing only in ASCII case finds its entry", async () => {
+    for (const via of VIAS) {
+      const path = naming("/3D/objects/Part.model", [boxPart("3D/Objects/part.model", 10)], via);
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it.each([
+    ["an escaped slash inside a segment", "/3D/Objects%2Fpart.model", "3D/Objects/part.model"],
+    ["an escaped byte that is not UTF-8", "/3D/Objects/part%FF.model", "3D/Objects/partÿ.model"],
+    ["a lone percent sign", "/3D/Objects/Part%.model", "3D/Objects/part%.model"],
+  ])("a path with %s is a missing part, never a throw", async (_label, path, entry) => {
+    for (const via of VIAS) {
+      const file = naming(path, [boxPart(entry, 10)], via, true);
+      expect(await sizesOf(file), via).toEqual([5]);
+    }
+  });
+
+  it("of two equivalent entries, the first in the directory is read", async () => {
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/part.model",
+        [boxPart("3D/Objects/Part.model", 10), boxPart("3D/Objects/PART.model", 40)],
+        via,
+      );
+      expect(await sizesOf(path), via).toEqual([10]);
+    }
+  });
+
+  it("an entry name that is not UTF-8 neither throws nor matches", async () => {
+    // 0x82 is é in the old DOS code page, and never a whole character in UTF-8.
+    const ascii = (text: string): number[] => [...Buffer.from(text, "latin1")];
+    const rawName = Buffer.from([...ascii("3D/Objects/"), 0x82, ...ascii(".model")]);
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/é.model",
+        [{ ...boxPart("not used", 10), rawName }],
+        via,
+        true,
+      );
+      expect(await sizesOf(path), via).toEqual([5]);
+    }
+  });
+
+  it("a path holding a lone surrogate does not match the replacement character", async () => {
+    // &#xD800; decodes to half a surrogate pair, which has no UTF-8 form;
+    // encoding it would give U+FFFD and find this entry.
+    for (const via of VIAS) {
+      const path = naming(
+        "/3D/Objects/&#xD800;.model",
+        [boxPart("3D/Objects/�.model", 10)],
+        via,
+        true,
+      );
+      expect(await sizesOf(path), via).toEqual([5]);
+    }
+  });
+
+  it("the root and the config entries are found in another letter case", async () => {
+    const root = modelXml(
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(20))],
+      [buildItem(1), buildItem(2, moved(100, 0))],
+    );
+    const settings = settingsXml(
+      [
+        { id: 1, extruder: 1 },
+        { id: 2, extruder: 2 },
+      ],
+      [
+        { index: 1, instances: [[1, 0]] },
+        { index: 2, instances: [[2, 0]] },
+      ],
+    );
+    const project = projectJson(["#C12E1F", "#2850E0"]);
+    const path = file([
+      { name: "3D/3DModel.MODEL", data: root },
+      { name: "metadata/Model_Settings.config", data: settings },
+      { name: "METADATA/project_settings.CONFIG", data: project },
+    ]);
+    let report: PlateMeshBudgetReport | undefined;
+    const mesh = await readPlateMesh(path, 2, { onBudget: (r) => (report = r) });
+    // Plate 2's object only, in filament 2's colour.
+    expect(mesh.pieces.map((p) => [Math.max(...p.positions), p.colour])).toEqual([[20, "#2850E0"]]);
+    // Each entry inflated once: the root found under its other spelling is
+    // the part the walk takes, not read again.
+    expect(report?.inflatedBytes).toBe(root.length + settings.length + project.length);
+  });
+
+  it("a Bambu-layout file costs what it did", async () => {
+    // The split layout with every entry the reader looks for under its exact
+    // name: the raw lookups find them all, so no index of the names is built.
+    const OBJ1 = "/3D/Objects/object_1.model";
+    const OBJ2 = "/3D/Objects/object_2.model";
+    const path = split({
+      root: [
+        componentObject(10, [
+          { objectId: 1, path: OBJ1, transform: IDENTITY },
+          { objectId: 2, path: OBJ1, transform: moved(3, 3, 10) },
+          { objectId: 3, path: OBJ1, transform: IDENTITY },
+        ]),
+        componentObject(20, [{ objectId: 1, path: OBJ2, transform: moved(5, 0, 0) }]),
+      ],
+      build: [
+        buildItem(10, moved(100, 50, 0)),
+        buildItem(10, moved(140, 50, 0)),
+        buildItem(20, "0 1 0 -1 0 0 0 0 1 400 0 0"),
+      ],
+      parts: {
+        "3D/Objects/object_1.model": modelXml(
+          [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4)), meshObject(3, boxMesh(30))],
+          null,
+        ),
+        "3D/Objects/object_2.model": modelXml([meshObject(1, boxMesh(8))], null),
+      },
+      objects: [
+        {
+          id: 10,
+          extruder: 1,
+          parts: [{ id: 1 }, { id: 2, extruder: 2 }, { id: 3, subtype: "modifier_part" }],
+        },
+        { id: 20, extruder: 2 },
+      ],
+      plates: [
+        {
+          index: 1,
+          instances: [
+            [10, 0],
+            [10, 1],
+          ],
+        },
+        { index: 2, instances: [[20, 0]] },
+      ],
+    });
+    let report: PlateMeshBudgetReport | undefined;
+    await readPlateMesh(path, 1, { onBudget: (r) => (report = r) });
+    // Recorded before part names were compared the OPC way.
+    expect({ work: report?.work, walkSteps: report?.walkSteps }).toEqual({
+      work: 5503,
+      walkSteps: 22,
+    });
+  });
+});
+
 describe("readPlateMesh colours each object by its filament", () => {
   function oneBox(objects: SettingsObject[], colours: string[] | null): string {
     return file([
@@ -539,11 +781,37 @@ describe("readPlateMesh limits", () => {
     }
   });
 
+  it("a big real-shaped project reads with room to spare", async () => {
+    // One part holds five boxes and an assembly of them; the root has 2,000
+    // build items placing the assembly, so 10,000 meshes are placed, at the
+    // instances limit. The walk's budget is 20,000,000 steps and this takes
+    // under 1% of it.
+    const OBJ = "/3D/Objects/object_1.model";
+    const boxes = [1, 2, 3, 4, 5].map((id) => meshObject(id, boxMesh(id + 4)));
+    const assembly = componentObject(
+      6,
+      [1, 2, 3, 4, 5].map((objectId) => ({ objectId, transform: moved(objectId * 10, 0) })),
+    );
+    const items = Array.from({ length: 2_000 }, (_, i) => buildItem(7, moved(i * 100, 0)));
+    const path = split({
+      root: [componentObject(7, [{ objectId: 6, path: OBJ }])],
+      build: items,
+      parts: { "3D/Objects/object_1.model": modelXml([...boxes, assembly], null) },
+      objects: [{ id: 7, extruder: 1 }],
+      plates: [{ index: 1, instances: items.map((_, i): [number, number] => [7, i]) }],
+    });
+    expect(PLATE_MESH_LIMITS.instances).toBe(10_000);
+    let report: PlateMeshBudgetReport | undefined;
+    const mesh = await readPlateMesh(path, 1, { onBudget: (r) => (report = r) });
+    expect(mesh.instances).toHaveLength(10_000);
+    expect(report?.walkSteps).toBeLessThan(200_000);
+  });
+
   it("the largest mesh the triangle limit accepts fits the character budget, read twice", async () => {
     // Character work and component-walk steps are budgeted apart, so an
     // ordinary large mesh is never refused for the characters it takes.
     expect(PLATE_MESH_LIMITS.work).toBe(2_000_000_000);
-    expect(PLATE_MESH_LIMITS.walkSteps).toBe(200_000_000);
+    expect(PLATE_MESH_LIMITS.walkSteps).toBe(20_000_000);
     // A grid of about 200,000 triangles with decimal coordinates, as a
     // slicer writes them; its work per triangle, scaled to the largest
     // mesh and doubled (a part may be read twice), must fit.
@@ -869,5 +1137,593 @@ describe("readPlateMesh mesh memory", () => {
     expect(2 * (triangles * 12 + vertices * 12) + 4 * BLOCK_BYTES).toBeLessThanOrEqual(
       PLATE_MESH_LIMITS.meshBytes,
     );
+  });
+});
+
+describe("readPlateFootprint", () => {
+  const BED = ["0x0", "256x0", "256x256", "0x256"];
+
+  async function footprintProblem(path: string, plate: number): Promise<PlateMeshProblem> {
+    try {
+      await readPlateFootprint(path, plate);
+    } catch (err) {
+      if (err instanceof PlateMeshError) return err.problem;
+      throw err;
+    }
+    throw new Error("expected a PlateMeshError, got a footprint");
+  }
+
+  it("gives the box of a cube where it sits, its build item, the plate count and the saved bed", async () => {
+    const path = writeTmp(buildSliceable({ plates: 1, filaments: 1, at: { x: 220, y: 220 } }));
+    expect(await readPlateFootprint(path, 1)).toEqual({
+      box: { minX: 210, minY: 210, maxX: 230, maxY: 230 },
+      items: [0],
+      plates: 1,
+      printableArea: BED,
+    });
+  });
+
+  it("spans every object on the plate and lists each one's build item", async () => {
+    const path = writeTmp(buildSliceable({ plates: 1, filaments: 2, footprints: [20, 200] }));
+    const footprint = await readPlateFootprint(path, 1);
+    // A 20 mm cube at (40, 40) and a 200 mm one at (85, 40).
+    expect(footprint.box).toEqual({ minX: 40, minY: 40, maxX: 285, maxY: 240 });
+    expect(footprint.items).toEqual([0, 1]);
+  });
+
+  it("covers both copies of an object made of components, through the component transforms", async () => {
+    const OBJ = "/3D/Objects/object_1.model";
+    const path = split({
+      root: [
+        componentObject(10, [
+          { objectId: 1, path: OBJ, transform: IDENTITY },
+          { objectId: 2, path: OBJ, transform: moved(30, 5, 10) },
+        ]),
+      ],
+      build: [buildItem(10, moved(100, 50, 0)), buildItem(10, moved(-20, 200, 0))],
+      parts: {
+        "3D/Objects/object_1.model": modelXml(
+          [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+          null,
+        ),
+      },
+      objects: [{ id: 10 }],
+      plates: [
+        {
+          index: 1,
+          instances: [
+            [10, 0],
+            [10, 1],
+          ],
+        },
+      ],
+    });
+    const footprint = await readPlateFootprint(path, 1);
+    // Copy one spans x 100 to 134, y 50 to 60; copy two x -20 to 14, y 200 to 210.
+    expect(footprint.box).toEqual({ minX: -20, minY: 50, maxX: 134, maxY: 210 });
+    expect(footprint.items).toEqual([0, 1]);
+  });
+
+  it("places a turned object by its whole transform", async () => {
+    const path = file([
+      {
+        name: ROOT,
+        data: modelXml([meshObject(1, boxMesh(10))], [buildItem(1, "0 1 0 -1 0 0 0 0 1 50 60 0")]),
+      },
+      { name: SETTINGS, data: settingsXml([{ id: 1 }], [{ index: 1, instances: [[1, 0]] }]) },
+    ]);
+    // (x, y) goes to (50 - y, 60 + x).
+    expect((await readPlateFootprint(path, 1)).box).toEqual({
+      minX: 40,
+      minY: 60,
+      maxX: 50,
+      maxY: 70,
+    });
+  });
+
+  it("reads plate 2 where it sits in the grid, with only plate 2's build item", async () => {
+    const path = writeTmp(buildSliceable({ plates: 2, filaments: 1 }));
+    const origin = plateOrigin(1, 2);
+    const footprint = await readPlateFootprint(path, 2);
+    expect(footprint.box).toEqual({
+      minX: origin.x + 40,
+      minY: origin.y + 40,
+      maxX: origin.x + 60,
+      maxY: origin.y + 60,
+    });
+    expect(footprint.items).toEqual([1]);
+    expect(footprint.plates).toBe(2);
+  });
+
+  it("frees the mesh arrays before it returns", async () => {
+    const path = writeTmp(buildSliceable({ plates: 1, filaments: 2 }));
+    let report: PlateMeshBudgetReport | undefined;
+    await readPlateFootprint(path, 1, { onBudget: (r) => (report = r) });
+    expect(report?.allocatedBytes).toBeGreaterThan(0);
+    expect(report?.liveBytes).toBe(0);
+  });
+
+  it("says damaged when a build item on the plate has a transform that does not parse", async () => {
+    const path = file([
+      {
+        name: ROOT,
+        data: modelXml(
+          [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(10))],
+          [buildItem(1, moved(10, 10)), buildItem(2, "1 0 0")],
+        ),
+      },
+      {
+        name: SETTINGS,
+        data: settingsXml(
+          [{ id: 1 }, { id: 2 }],
+          [
+            {
+              index: 1,
+              instances: [
+                [1, 0],
+                [2, 0],
+              ],
+            },
+          ],
+        ),
+      },
+    ]);
+    // The view shows what it can read; the footprint must not leave one behind.
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path, 1)).toBe("damaged");
+  });
+
+  it("says damaged when a build item's transform does not parse in a file with no plates", async () => {
+    const path = file([
+      {
+        name: ROOT,
+        data: modelXml(
+          [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(10))],
+          [buildItem(1, moved(10, 10)), buildItem(2, "1 0 0")],
+        ),
+      },
+      { name: SETTINGS, data: settingsXml([{ id: 1 }, { id: 2 }], []) },
+    ]);
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path, 1)).toBe("damaged");
+  });
+
+  it("says no_mesh when one of the plate's build items places no mesh that can be read", async () => {
+    const path = file([
+      {
+        name: ROOT,
+        data: modelXml(
+          [meshObject(1, boxMesh(10)), '<object id="2" type="model"/>'],
+          [buildItem(1), buildItem(2, moved(50, 0))],
+        ),
+      },
+      {
+        name: SETTINGS,
+        data: settingsXml(
+          [{ id: 1 }, { id: 2 }],
+          [
+            {
+              index: 1,
+              instances: [
+                [1, 0],
+                [2, 0],
+              ],
+            },
+          ],
+        ),
+      },
+    ]);
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path, 1)).toBe("no_mesh");
+  });
+
+  it("ignores build items on other plates, readable or not", async () => {
+    const path = file([
+      {
+        name: ROOT,
+        data: modelXml(
+          [meshObject(1, boxMesh(10)), '<object id="2" type="model"/>', meshObject(3, boxMesh(5))],
+          [buildItem(1), buildItem(2), buildItem(3, "1 0 0")],
+        ),
+      },
+      {
+        name: SETTINGS,
+        data: settingsXml(
+          [{ id: 1 }, { id: 2 }, { id: 3 }],
+          [
+            { index: 1, instances: [[1, 0]] },
+            {
+              index: 2,
+              instances: [
+                [2, 0],
+                [3, 0],
+              ],
+            },
+          ],
+        ),
+      },
+    ]);
+    expect((await readPlateFootprint(path, 1)).items).toEqual([0]);
+  });
+
+  it("counts one plate when the settings list no plate blocks", async () => {
+    const path = file([
+      { name: ROOT, data: modelXml([meshObject(1, boxMesh(10))], [buildItem(1)]) },
+      { name: SETTINGS, data: settingsXml([{ id: 1 }], []) },
+    ]);
+    const footprint = await readPlateFootprint(path, 1);
+    expect(footprint.plates).toBe(1);
+    expect(footprint.items).toEqual([0]);
+  });
+
+  it("counts the distinct valid plater_ids, leaving out a repeat and one that is not a number", async () => {
+    const plate = (id: string, instances: string) =>
+      `<plate><metadata key="plater_id" value="${id}"/>${instances}</plate>`;
+    const instance =
+      '<model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance>';
+    const path = file([
+      { name: ROOT, data: modelXml([meshObject(1, boxMesh(10))], [buildItem(1)]) },
+      {
+        name: SETTINGS,
+        data: `<?xml version="1.0" encoding="UTF-8"?><config><object id="1"/>${plate("1", instance)}${plate("2", "")}${plate("2", "")}${plate("x", "")}</config>`,
+      },
+    ]);
+    expect((await readPlateFootprint(path, 1)).plates).toBe(2);
+  });
+
+  it.each([
+    ["names none", { filament_colour: ["#FFFFFF"] }],
+    ["has a number in its place", { printable_area: 256 }],
+    ["has a number in the list", { printable_area: ["0x0", 256, "256x256", "0x256"] }],
+  ])("has no printable area when the project settings %s", async (_why, project) => {
+    const path = file([
+      { name: ROOT, data: modelXml([meshObject(1, boxMesh(10))], [buildItem(1)]) },
+      { name: SETTINGS, data: settingsXml([{ id: 1 }], [{ index: 1, instances: [[1, 0]] }]) },
+      { name: PROJECT, data: JSON.stringify(project) },
+    ]);
+    expect((await readPlateFootprint(path, 1)).printableArea).toBeNull();
+  });
+
+  it("has no printable area when the file has no project settings", async () => {
+    const path = file([
+      { name: ROOT, data: modelXml([meshObject(1, boxMesh(10))], [buildItem(1)]) },
+      { name: SETTINGS, data: settingsXml([{ id: 1 }], [{ index: 1, instances: [[1, 0]] }]) },
+    ]);
+    expect((await readPlateFootprint(path, 1)).printableArea).toBeNull();
+  });
+
+  it("throws the plate problems readPlateMesh throws", async () => {
+    const path = writeTmp(buildSliceable({ plates: 1, filaments: 1 }));
+    expect(await footprintProblem(path, 2)).toBe("no_plate");
+    expect(await footprintProblem(writeTmp(Buffer.from("not a zip at all")), 1)).toBe("damaged");
+    await expect(readPlateFootprint("/nonexistent/platehouse/plate.3mf", 1)).rejects.toBeInstanceOf(
+      ReadUnavailable,
+    );
+  });
+});
+
+describe("readPlateMesh build item numbers", () => {
+  it("gives each instance the number of the build item that placed it, counting every <item>", async () => {
+    const path = file([
+      {
+        name: ROOT,
+        data: modelXml(
+          [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+          [
+            // No objectid: unreadable, but still counted.
+            '<item printable="1"/>',
+            buildItem(1, moved(0, 0, 0)),
+            buildItem(2, moved(100, 0, 0)),
+            `<item objectid="1" transform="${moved(10, 0, 0)}"></item>`,
+            buildItem(2, moved(110, 0, 0)),
+            buildItem(1, moved(20, 0, 0)),
+          ],
+        ),
+      },
+      {
+        name: SETTINGS,
+        data: settingsXml(
+          [{ id: 1 }, { id: 2 }],
+          [
+            {
+              index: 1,
+              instances: [
+                [1, 2],
+                [2, 1],
+                [1, 0],
+                [1, 1],
+              ],
+            },
+          ],
+        ),
+      },
+    ]);
+    const mesh = await readPlateMesh(path, 1);
+    expect(
+      mesh.instances
+        .map((i) => [i.transform[9], i.item])
+        .sort((a, b) => Number(a[0]) - Number(b[0])),
+    ).toEqual([
+      [0, 1],
+      [10, 3],
+      [20, 5],
+      [110, 4],
+    ]);
+  });
+
+  it("gives every component of a build item that item's number", async () => {
+    const OBJ = "/3D/Objects/object_1.model";
+    const path = split({
+      root: [
+        componentObject(10, [
+          { objectId: 1, path: OBJ },
+          { objectId: 2, path: OBJ, transform: moved(3, 3, 0) },
+        ]),
+      ],
+      build: [buildItem(10, moved(100, 0)), buildItem(10, moved(200, 0))],
+      parts: {
+        "3D/Objects/object_1.model": modelXml(
+          [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+          null,
+        ),
+      },
+      objects: [{ id: 10 }],
+      plates: [{ index: 1, instances: [[10, 1]] }],
+    });
+    const mesh = await readPlateMesh(path, 1);
+    expect(mesh.instances.map((i) => i.item)).toEqual([1, 1]);
+  });
+});
+
+describe("readPlateFootprint refuses a plate it cannot read whole", () => {
+  const OBJ = "/3D/Objects/object_1.model";
+
+  async function footprintProblem(path: string): Promise<PlateMeshProblem> {
+    try {
+      await readPlateFootprint(path, 1);
+    } catch (err) {
+      if (err instanceof PlateMeshError) return err.problem;
+      throw err;
+    }
+    throw new Error("expected a PlateMeshError, got a footprint");
+  }
+
+  /** Plate 1 holds objects 1 (a box) and 2, placed by the given build items and instances. */
+  function twoObjects(opts: {
+    build: string[];
+    settings?: string;
+    instances?: Array<[number, number | undefined]>;
+  }): string {
+    return file([
+      {
+        name: ROOT,
+        data: modelXml([meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))], opts.build),
+      },
+      {
+        name: SETTINGS,
+        data:
+          opts.settings ??
+          settingsXml(
+            [{ id: 1 }, { id: 2 }],
+            [
+              {
+                index: 1,
+                instances: opts.instances ?? [
+                  [1, 0],
+                  [2, 0],
+                ],
+              },
+            ],
+          ),
+      },
+    ]);
+  }
+
+  /** Plate 1 holds object 10, made of the given components of the meshes in OBJ's part. */
+  function oneObject(
+    components: Array<{ objectId: number; transform?: string }>,
+    meshes: string[],
+    opts: { item?: string; parts?: SettingsPart[] } = {},
+  ): string {
+    return split({
+      root: [
+        componentObject(
+          10,
+          components.map((c) => ({ ...c, path: OBJ })),
+        ),
+      ],
+      build: [buildItem(10, opts.item ?? moved(100, 100))],
+      parts: { "3D/Objects/object_1.model": modelXml(meshes, null) },
+      objects: [opts.parts === undefined ? { id: 10 } : { id: 10, parts: opts.parts }],
+      plates: [{ index: 1, instances: [[10, 0]] }],
+    });
+  }
+
+  const BROKEN_MESH = meshXml(
+    [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+    ],
+    [[0, 1, 7]],
+  );
+
+  it("says no_mesh for a model instance no build item places", async () => {
+    const path = twoObjects({
+      build: [buildItem(1), buildItem(2, moved(50, 0))],
+      instances: [
+        [1, 0],
+        [2, 1],
+      ],
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("no_mesh");
+  });
+
+  it("says damaged for a model instance whose instance_id is not a number, which the view reads as 0", async () => {
+    const instance = (objectId: number, instanceId: string) =>
+      `<model_instance><metadata key="object_id" value="${objectId}"/><metadata key="instance_id" value="${instanceId}"/></model_instance>`;
+    const path = twoObjects({
+      build: [buildItem(1), buildItem(2, moved(50, 0))],
+      settings: `<?xml version="1.0" encoding="UTF-8"?><config><object id="1"/><object id="2"/><plate><metadata key="plater_id" value="1"/>${instance(1, "0")}${instance(2, "x")}</plate></config>`,
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(2);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged for a model instance with no instance_id, which the view reads as 0", async () => {
+    const path = twoObjects({
+      build: [buildItem(1), buildItem(2, moved(50, 0))],
+      instances: [
+        [1, 0],
+        [2, undefined],
+      ],
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(2);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged for a model instance whose object_id is not a number, which the view leaves out", async () => {
+    const instance = (objectId: string) =>
+      `<model_instance><metadata key="object_id" value="${objectId}"/><metadata key="instance_id" value="0"/></model_instance>`;
+    const path = twoObjects({
+      build: [buildItem(1), buildItem(2, moved(50, 0))],
+      settings: `<?xml version="1.0" encoding="UTF-8"?><config><object id="1"/><object id="2"/><plate><metadata key="plater_id" value="1"/>${instance("1")}${instance("2abc")}</plate></config>`,
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged for a build item whose objectid is not a number, which could shift which item each instance names", async () => {
+    // The view skips the unreadable item, so object 2's instance 0 is the
+    // last item; a reader that took "2abc" as 2 would make it the second.
+    const path = twoObjects({
+      build: [buildItem(1), '<item objectid="2abc" printable="1"/>', buildItem(2, moved(50, 0))],
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(2);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged for a build item whose objectid is not a number in a file with no plates", async () => {
+    const path = twoObjects({
+      build: [buildItem(1), '<item objectid="+2" printable="1"/>'],
+      settings: settingsXml([{ id: 1 }, { id: 2 }], []),
+    });
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged when a printed component's transform does not parse", async () => {
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2, transform: "1 0 0" }],
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says damaged, not no_mesh, when the item's only component has a transform that does not parse", async () => {
+    const path = oneObject([{ objectId: 1, transform: "1 0 0" }], [meshObject(1, boxMesh(10))]);
+    expect(await problemOf(path, 1)).toBe("no_mesh");
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("leaves out a modifier whose transform does not parse, as the view does", async () => {
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2, transform: "1 0 0" }],
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+      { parts: [{ id: 1 }, { id: 2, subtype: "modifier_part" }] },
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect((await readPlateFootprint(path, 1)).box).toEqual({
+      minX: 100,
+      minY: 100,
+      maxX: 110,
+      maxY: 110,
+    });
+  });
+
+  it("says damaged when a component's transform times the item's is not finite", async () => {
+    // Each number is finite as a float32; 1e30 times 1e30 is not.
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2, transform: "1e30 0 0 0 1 0 0 0 1 0 0 0" }],
+      [meshObject(1, boxMesh(10)), meshObject(2, boxMesh(4))],
+      { item: "1e30 0 0 0 1 0 0 0 1 0 0 0" },
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("damaged");
+  });
+
+  it("says no_mesh when a component names an object with neither mesh nor components", async () => {
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2 }],
+      [meshObject(1, boxMesh(10)), '<object id="2" type="model"/>'],
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("no_mesh");
+  });
+
+  it("says no_mesh when components nest deeper than the limit", async () => {
+    // Object 2 holds itself, so its request is still pending when the walk stops.
+    const path = file([
+      {
+        name: ROOT,
+        data: modelXml(
+          [
+            meshObject(3, boxMesh(10)),
+            componentObject(2, [{ objectId: 2 }]),
+            componentObject(1, [{ objectId: 3 }, { objectId: 2 }]),
+          ],
+          [buildItem(1, moved(100, 100))],
+        ),
+      },
+      { name: SETTINGS, data: settingsXml([{ id: 1 }], [{ index: 1, instances: [[1, 0]] }]) },
+    ]);
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("no_mesh");
+  });
+
+  it("says no_mesh when a component's mesh cannot be read", async () => {
+    const path = oneObject(
+      [{ objectId: 1 }, { objectId: 2 }],
+      [meshObject(1, boxMesh(10)), meshObject(2, BROKEN_MESH)],
+    );
+    expect(placed(await readPlateMesh(path, 1))).toHaveLength(1);
+    expect(await footprintProblem(path)).toBe("no_mesh");
+  });
+});
+
+describe("a transform's text, read the way Orca reads it", () => {
+  const twelve = (tokens: string[]) => tokens.join(" ");
+  const base = ["1", "0", "0", "0", "1", "0", "0", "0", "1", "10", "20", "0"];
+
+  it("parses decimal numbers with signs, a leading or trailing dot and an exponent", () => {
+    expect(
+      transformOf(
+        twelve(["+1", "0.", ".5", "-0", "1e0", "0", "0", "0", "1E+1", "1", "2", "3.5e-1"]),
+      ),
+    ).toEqual([1, 0, 0.5, -0, 1, 0, 0, 0, 10, 1, 2, 0.35]);
+  });
+
+  it("allows ASCII spaces, tabs and line breaks around and between the numbers", () => {
+    expect(transformOf(` \t${base.join("\r\n")}\n `)).toEqual(base.map(Number));
+  });
+
+  it.each([
+    ["0x10", "0x10"],
+    ["0b1", "0b1"],
+    ["0o7", "0o7"],
+    ["Infinity", "Infinity"],
+    ["a lone sign", "+"],
+    ["a lone dot", "."],
+  ])("refuses %s", (_name, token) => {
+    expect(transformOf(twelve([token, ...base.slice(1)]))).toBeNull();
+  });
+
+  it("refuses numbers separated by a no-break space or a byte order mark", () => {
+    expect(transformOf(base.join("\u00a0"))).toBeNull();
+    expect(transformOf(base.join("\ufeff"))).toBeNull();
+    expect(transformOf(`\u00a0${base.join(" ")}`)).toBeNull();
+    expect(transformOf(`${base.join(" ")}\ufeff`)).toBeNull();
   });
 });

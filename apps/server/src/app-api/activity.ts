@@ -30,7 +30,7 @@
 import type { BigIntStats } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { Health } from "@platehouse/slicer-contract";
+import type { Health, KernelCause } from "@platehouse/slicer-contract";
 import type { FastifyInstance } from "fastify";
 import type { Kysely } from "kysely";
 import type { PgBoss } from "pg-boss";
@@ -141,7 +141,7 @@ export type ActivityEvent =
       name: string;
       /** The reason in plain words, without the code the reason file starts with. */
       reason: string;
-      /** That code (changed, too_large, ...; inbox/watch.ts reasonCode), or null for a file with none. */
+      /** That code (changed, too_large, ...; inbox/reasons.ts reasonCode), or null for a file with none. */
       reasonCode: string | null;
       /**
        * For a duplicate, the model the reason names and how many others
@@ -228,6 +228,8 @@ export interface ActivityView {
     /** The slicer's sandbox; null when it did not answer. Its own detail is never sent. */
     sandbox: "checking" | "on" | "off" | null;
     sandboxReason: "old_kernel" | "check_failed" | null;
+    /** Why the kernel cannot give the sandbox; null unless it is off for that reason and the slicer said why. */
+    sandboxKernel: KernelCause | null;
     /** True when the sandbox is off and the slicer is set to run estimates and STEP previews without it. */
     unsandboxed: boolean | null;
     /** The default printer (My printers), and its full name. */
@@ -270,7 +272,7 @@ export const ROW_LABELS: Readonly<Record<QueueRowId, string>> = {
   other: "Other slicer work",
 };
 
-/** The slicer queue's job kinds (estimates/service.ts, derived/derived.ts) and their rows. */
+/** The slicer queue's job kinds (estimates/service.ts, derived/kinds.ts) and their rows. */
 const SLICER_KIND_ROWS: Readonly<Record<string, QueueRowId>> = {
   slice: "estimates",
   "render-scad": "renders",
@@ -447,7 +449,7 @@ function shownName(name: string): string {
 }
 
 /**
- * The inbox's failed files (inbox/watch.ts moves each to failed/<name> with
+ * The inbox's failed files (inbox/failed.ts moves each to failed/<name> with
  * <name>.reason.txt beside it), newest reason file first, at most limit.
  * A reason file counts only while something is under <name> beside it in
  * failed/, of any type: a regular file, a folder, a FIFO, a socket or a
@@ -524,7 +526,7 @@ export async function readInboxFailures(
     } catch {
       reason = "";
     }
-    // A reason file starts with its code (inbox/watch.ts reasonFileText); an
+    // A reason file starts with its code (inbox/reasons.ts reasonFileText); an
     // older one holds the sentence alone.
     const parsed = parseReasonFile(reason);
     const shown = scrubText(parsed.reason) || "No reason was recorded.";
@@ -790,6 +792,7 @@ export function createAppActivity(deps: AppActivityDeps): AppActivity {
           openscad: health?.openscad ?? null,
           sandbox: health?.sandbox.state ?? null,
           sandboxReason: health?.sandbox.reason ?? null,
+          sandboxKernel: health?.sandbox.state === "off" ? (health.sandbox.kernel ?? null) : null,
           unsandboxed: health
             ? health.sandbox.state === "off" && health.sandbox.allowUnsandboxed
             : null,

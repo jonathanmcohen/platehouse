@@ -19,8 +19,8 @@ let root: Root;
 let answers: Answer[];
 let loaded: ReturnType<typeof useAppApi<{ items: string[] }>> | undefined;
 
-function Page() {
-  const list = useAppApi<{ items: string[] }>("/things");
+function Page({ path = "/things" }: { path?: string }) {
+  const list = useAppApi<{ items: string[] }>(path);
   loaded = list;
   return (
     <div>
@@ -116,6 +116,72 @@ describe("useAppApi", () => {
     await answer(0, json({ error: "unavailable" }, 503));
     expect(shown("data")).toBe("none");
     expect(shown("error")).toBe("This is unavailable right now. Try again in a moment.");
+  });
+
+  test("a reload that fails before the first answer leaves the first answer to decide", async () => {
+    await render();
+    let reloaded: Promise<boolean> | undefined;
+    await act(async () => {
+      reloaded = loaded?.reload();
+    });
+    await answer(1, json({ error: "unavailable" }, 503));
+    expect(await reloaded).toBe(false);
+    expect(shown("error")).toBe("");
+    await answer(0, json({ items: ["ok"] }));
+    expect(shown("data")).toBe("ok");
+    expect(shown("error")).toBe("");
+  });
+
+  test("a reload that fails before a first answer that also fails shows the first answer's error", async () => {
+    await render();
+    await act(async () => {
+      void loaded?.reload();
+    });
+    await answer(1, json({ error: "unavailable" }, 503));
+    await answer(0, json({ error: "unavailable" }, 503));
+    expect(shown("data")).toBe("none");
+    expect(shown("error")).toBe("This is unavailable right now. Try again in a moment.");
+  });
+
+  test("when nothing ever loaded, a later failed reload shows its own reason", async () => {
+    await render();
+    await answer(0, json({ error: "unavailable" }, 503));
+    expect(shown("error")).toBe("This is unavailable right now. Try again in a moment.");
+    let reloaded: Promise<boolean> | undefined;
+    await act(async () => {
+      reloaded = loaded?.reload();
+    });
+    await answer(1, json({ error: "unauthorized" }, 401));
+    expect(await reloaded).toBe(false);
+    expect(shown("data")).toBe("none");
+    expect(shown("error")).toBe("You are signed out. Reload the page to sign in again.");
+  });
+
+  test("when nothing ever loaded, an older reload's failure does not replace a newer one's reason", async () => {
+    await render();
+    await answer(0, json({ error: "unavailable" }, 503));
+    await act(async () => {
+      void loaded?.reload();
+      void loaded?.reload();
+    });
+    await answer(2, json({ error: "unauthorized" }, 401));
+    await answer(1, json({ error: "unavailable" }, 503));
+    expect(shown("data")).toBe("none");
+    expect(shown("error")).toBe("You are signed out. Reload the page to sign in again.");
+  });
+
+  test("after a path that failed, a failed reload of the next path waits for its first answer", async () => {
+    await render();
+    await answer(0, json({ error: "unavailable" }, 503));
+    await act(async () => root.render(<Page path="/others" />));
+    await act(async () => {
+      void loaded?.reload();
+    });
+    await answer(2, json({ error: "unavailable" }, 503));
+    expect(shown("error")).toBe("");
+    await answer(1, json({ items: ["other"] }));
+    expect(shown("data")).toBe("other");
+    expect(shown("error")).toBe("");
   });
 
   test("a later success clears an earlier failure's error", async () => {

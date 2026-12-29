@@ -29,7 +29,7 @@ const SOURCE_WORDS: Readonly<Record<ModelSource, MessageKey>> = {
 
 /**
  * The words for each fixed reason an inbox file goes to failed with, by the
- * code its reason file starts with (apps/server/src/inbox/watch.ts). A
+ * code its reason file starts with (apps/server/src/inbox/reasons.ts). A
  * reason that quotes an error has no fixed words and is shown as it is. A
  * duplicate names its model, so it is said by inboxReasonIn below.
  */

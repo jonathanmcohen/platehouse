@@ -227,7 +227,7 @@ async function render(path: string) {
 /** Opens the upload dialog WithOverlays renders. */
 let openUpload: () => void = () => undefined;
 
-/** The library with the shell's menu and the upload dialog beside it, as main.tsx mounts them. */
+/** The library with the shell's menu and the upload dialog beside it, as App.tsx mounts them. */
 function WithOverlays() {
   const [open, setOpen] = useState(false);
   openUpload = () => setOpen(true);
@@ -242,7 +242,7 @@ function WithOverlays() {
   );
 }
 
-/** The library with the upload dialog beside it, opened by a file drop as main.tsx does. */
+/** The library with the upload dialog beside it, opened by a file drop as App.tsx does. */
 function DropOpensUpload() {
   const [files, setFiles] = useState<File[] | null>(null);
   return (
@@ -664,6 +664,27 @@ describe("Select mode", () => {
       }
       expect(button("Select").getAttribute("aria-pressed")).toBe("false");
     });
+
+    test.each(["radio", "button", "submit", "reset", "image", "file", "range", "color"])(
+      "Escape on a %s input leaves Select mode",
+      async (type) => {
+        stubServer(cards(3));
+        await render("/");
+        await selectMode();
+        await click(checkbox("Model 001"));
+        const input = document.createElement("input");
+        input.type = type;
+        // jsdom falls back to "text" for a type it does not know; that would not test the set.
+        expect(input.type).toBe(type);
+        document.body.appendChild(input);
+        try {
+          await key(input, "Escape");
+        } finally {
+          input.remove();
+        }
+        expect(button("Select").getAttribute("aria-pressed")).toBe("false");
+      },
+    );
   });
 
   describe("with another overlay open, Escape is that overlay's (PR #246 review)", () => {

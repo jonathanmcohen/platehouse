@@ -423,6 +423,29 @@ describe("settings", () => {
     });
   });
 
+  test("settings.update stores the bed-too-small requeue flag and leaves the other fields alone", async () => {
+    const before = await repos.settings.get();
+    expect(before.bedTooSmallRequeued).toBe(false);
+
+    const set = await repos.settings.update({ bedTooSmallRequeued: true });
+    expect(set.bedTooSmallRequeued).toBe(true);
+    const reread = await repos.settings.get();
+    expect(reread).toMatchObject({
+      bedTooSmallRequeued: true,
+      printerId: before.printerId,
+      myPrinters: before.myPrinters,
+      lastOrcaVersion: before.lastOrcaVersion,
+      bucketVersioning: before.bucketVersioning,
+      printersVersion: before.printersVersion,
+    });
+
+    // A patch that does not name the flag keeps it, and false is stored too.
+    await repos.settings.update({ lastOrcaVersion: before.lastOrcaVersion });
+    expect((await repos.settings.get()).bedTooSmallRequeued).toBe(true);
+    await repos.settings.update({ bedTooSmallRequeued: false });
+    expect((await repos.settings.get()).bedTooSmallRequeued).toBe(false);
+  });
+
   test("savePrinters stores My printers in order with the default, all or nothing", async () => {
     const P1S = "Bambu Lab P1S 0.4 nozzle";
     const A1 = "Bambu Lab A1 0.4 nozzle";

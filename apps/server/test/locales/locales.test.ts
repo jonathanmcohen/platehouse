@@ -32,7 +32,10 @@ import {
  * (libuv's, 4 by default): a call takes a thread for as long as it runs, and
  * a call that finds none free waits for one. With hold set, every call waits
  * forever and keeps its thread, as a stat on a hung hard network mount does in
- * the kernel; with delayMs set, every call takes that long and then answers.
+ * the kernel. After pause(), every call waits, with its thread taken, until
+ * resume(): the paused calls go on, and later calls do not wait, so a read is
+ * slow only for as long as the test holds it. held() settles the first time a
+ * call is held (by hold or holdNextReadOf) with its thread taken.
  * With holdNextReadOf set to a file name, the next readFile of that file reads
  * it at once but answers, and gives its thread back, only when release() is
  * called (never, if it is not), so one read of the folder hangs with what the
@@ -45,14 +48,23 @@ function testFs(threads = 4): {
   calls: () => number;
   busy: () => number;
   other: () => Promise<void>;
-  gate: { hold: boolean; delayMs: number; holdNextReadOf: string | undefined };
+  gate: { hold: boolean; holdNextReadOf: string | undefined };
+  pause: () => void;
+  resume: () => void;
+  held: () => Promise<void>;
   release: () => void;
 } {
   let calls = 0;
   let busy = 0;
   const waiting: Array<() => void> = [];
-  const gate = { hold: false, delayMs: 0, holdNextReadOf: undefined as string | undefined };
+  const gate = { hold: false, holdNextReadOf: undefined as string | undefined };
   const released: Array<() => void> = [];
+  let paused = false;
+  const pausedCalls: Array<() => void> = [];
+  let markHeld: () => void = () => {};
+  const heldOnce = new Promise<void>((r) => {
+    markHeld = r;
+  });
   async function take(): Promise<void> {
     if (busy < threads) {
       busy += 1;
@@ -68,9 +80,12 @@ function testFs(threads = 4): {
   async function through<T>(run: () => Promise<T>): Promise<T> {
     calls += 1;
     await take();
-    if (gate.hold) return new Promise<T>(() => {});
+    if (gate.hold) {
+      markHeld();
+      return new Promise<T>(() => {});
+    }
     try {
-      if (gate.delayMs > 0) await new Promise((r) => setTimeout(r, gate.delayMs));
+      if (paused) await new Promise<void>((r) => pausedCalls.push(r));
       return await run();
     } finally {
       give();
@@ -86,6 +101,7 @@ function testFs(threads = 4): {
           gate.holdNextReadOf = undefined;
           calls += 1;
           return take().then(() => {
+            markHeld();
             const now = readFile(path, encoding);
             return new Promise<string>((resolve, reject) => {
               released.push(() => {
@@ -102,20 +118,38 @@ function testFs(threads = 4): {
     busy: () => busy,
     other: () => through(async () => {}),
     gate,
+    pause: () => {
+      paused = true;
+    },
+    resume: () => {
+      paused = false;
+      for (const go of pausedCalls.splice(0)) go();
+    },
+    held: () => heldOnce,
     release: () => {
       for (const go of released.splice(0)) go();
     },
   };
 }
 
+// The real timers, captured at load: settlesWithin must not run on fake timers, or a
+// regression would hang it instead of failing it.
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+
+/** Switches the timers a test's reads and limits run on to fake ones; afterEach restores them. */
+function fakeClock(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+}
+
 /** Whether a promise settles within ms: a request that waited on the folder would not. */
 async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<false>((r) => {
-    timer = setTimeout(() => r(false), ms);
+    timer = realSetTimeout(() => r(false), ms);
   });
   const done = await Promise.race([work.then(() => true), late]);
-  clearTimeout(timer);
+  realClearTimeout(timer);
   return done;
 }
 
@@ -153,6 +187,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   for (const locales of opened.splice(0)) locales.close();
+  vi.useRealTimers();
   await rm(dir, { recursive: true, force: true });
   await rm(outsideDir, { recursive: true, force: true });
 });
@@ -327,6 +362,7 @@ describe("LOCALES_DIR", () => {
   });
 
   test("a request is answered from memory while a read of the folder is held open forever", async () => {
+    fakeClock();
     await file("de.json", { "shell.nav.library": "Bibliothek" });
     const disk = testFs();
     const locales = await started({ dir, log, fs: disk.fs, readLimitMs: 20 });
@@ -341,7 +377,8 @@ describe("LOCALES_DIR", () => {
     expect((await locales.translator("de")).t("shell.nav.library")).toBe("Bibliothek");
     expect(await settlesWithin(locales.list(), 50)).toBe(true);
     // Past the read limit the log says so, once, however many reads are asked for.
-    await vi.waitFor(() => expect(warnings.filter((w) => w.message === SLOW)).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(20);
+    expect(warnings.filter((w) => w.message === SLOW)).toHaveLength(1);
     void locales.refresh();
     void locales.refresh();
     expect(warnings.filter((w) => w.message === SLOW)).toEqual([
@@ -351,14 +388,17 @@ describe("LOCALES_DIR", () => {
   });
 
   test("a read that is slow but finishes delays no request and is logged once", async () => {
+    fakeClock();
     await file("de.json", { "shell.nav.library": "Bibliothek" });
     const disk = testFs();
     const locales = await started({ dir, log, fs: disk.fs, readLimitMs: 15 });
-    disk.gate.delayMs = 40;
     for (let i = 0; i < 3; i += 1) {
+      disk.pause();
       const reading = locales.refresh();
       expect(await settlesWithin(locales.available(), 10)).toBe(true);
       expect(await locales.available()).toContain("de");
+      await vi.advanceTimersByTimeAsync(15);
+      disk.resume();
       await reading;
     }
     // Slow at every read: one line when it went slow, none per read, and no
@@ -367,19 +407,22 @@ describe("LOCALES_DIR", () => {
     expect(warnings.filter((w) => w.message === BAD)).toHaveLength(0);
     expect(warnings.filter((w) => w.message === GOOD)).toHaveLength(0);
     // Quick again: said once.
-    disk.gate.delayMs = 0;
     await locales.refresh();
     expect(warnings.filter((w) => w.message === GOOD)).toHaveLength(1);
   });
 
   test("a slow read that then finds the folder gone says the built-in languages only are offered", async () => {
+    fakeClock();
     await file("de.json", { "shell.nav.library": "Bibliothek" });
     const disk = testFs();
     const locales = await started({ dir, log, fs: disk.fs, readLimitMs: 15 });
     expect(await locales.available()).toContain("de");
     await rm(dir, { recursive: true });
-    disk.gate.delayMs = 40;
-    await locales.refresh();
+    disk.pause();
+    const slowAndGone = locales.refresh();
+    await vi.advanceTimersByTimeAsync(15);
+    disk.resume();
+    await slowAndGone;
     // Slow first (the last read kept), then gone (built-in only): each said once.
     expect(warnings.filter((w) => w.message === SLOW)).toEqual([
       { details: { readLimitMs: 15 }, message: SLOW },
@@ -389,12 +432,17 @@ describe("LOCALES_DIR", () => {
     ]);
     expect(await locales.available()).not.toContain("de");
     // Still gone, still slow: nothing more.
-    await locales.refresh();
+    disk.pause();
+    const stillSlow = locales.refresh();
+    await vi.advanceTimersByTimeAsync(15);
+    disk.resume();
+    await stillSlow;
     expect(warnings.filter((w) => w.message === SLOW)).toHaveLength(1);
     expect(warnings.filter((w) => w.message === BAD)).toHaveLength(1);
   });
 
   test("a folder that comes back slow after it could not be read says its languages are offered again", async () => {
+    fakeClock();
     const missing = join(dir, "nowhere");
     const disk = testFs();
     const locales = await started({ dir: missing, log, fs: disk.fs, readLimitMs: 15 });
@@ -403,16 +451,22 @@ describe("LOCALES_DIR", () => {
     // The mount comes back, but slow: its languages are offered, and the log says so.
     await mkdir(missing);
     await writeFile(join(missing, "de.json"), JSON.stringify({ "shell.nav.library": "B" }));
-    disk.gate.delayMs = 40;
-    await locales.refresh();
+    disk.pause();
+    const comingBack = locales.refresh();
+    await vi.advanceTimersByTimeAsync(15);
+    disk.resume();
+    await comingBack;
     expect(await locales.available()).toContain("de");
     expect(said(SLOW)).toEqual([{ details: { readLimitMs: 15 }, message: SLOW }]);
     expect(said(BAD)).toHaveLength(1);
     expect(said(GOOD)).toHaveLength(0);
     // Still slow: nothing more. Quick again: said once.
-    await locales.refresh();
+    disk.pause();
+    const stillSlow = locales.refresh();
+    await vi.advanceTimersByTimeAsync(15);
+    disk.resume();
+    await stillSlow;
     expect(said(SLOW)).toHaveLength(1);
-    disk.gate.delayMs = 0;
     await locales.refresh();
     expect(said(GOOD)).toEqual([{ details: {}, message: GOOD }]);
   });
@@ -427,6 +481,7 @@ describe("LOCALES_DIR", () => {
   });
 
   test("no request reads the filesystem, and closing stops the background reads", async () => {
+    fakeClock();
     await file("de.json", { "shell.nav.library": "Bibliothek" });
     const disk = testFs();
     const locales = await started({ dir, log, fs: disk.fs, refreshMs: 60_000 });
@@ -443,11 +498,14 @@ describe("LOCALES_DIR", () => {
 
     const timed = testFs();
     const ticking = await started({ dir, log, fs: timed.fs, refreshMs: 10 });
-    await vi.waitFor(() => expect(timed.calls()).toBeGreaterThan(afterFirstRead));
+    const beforeTick = timed.calls();
+    await vi.advanceTimersByTimeAsync(10);
+    // The tick itself started a read (a call is counted as it starts).
+    expect(timed.calls()).toBeGreaterThan(beforeTick);
+    await ticking.refresh();
     ticking.close();
-    await new Promise((r) => setTimeout(r, 30));
     const atClose = timed.calls();
-    await new Promise((r) => setTimeout(r, 50));
+    await vi.advanceTimersByTimeAsync(50);
     expect(timed.calls()).toBe(atClose);
   });
 
@@ -467,16 +525,20 @@ describe("LOCALES_DIR", () => {
   });
 
   test("a hung mount holds one thread of the pool, however many background reads come due", async () => {
+    fakeClock();
     await file("de.json", { "shell.nav.library": "Bibliothek" });
     const disk = testFs();
     const locales = await started({ dir, log, fs: disk.fs, readLimitMs: 5, refreshMs: 10 });
     expect(await locales.available()).toContain("de");
     // The mount hangs: every call blocks and keeps its thread.
     disk.gate.hold = true;
-    await vi.waitFor(() => expect(warnings.filter((w) => w.message === SLOW)).toHaveLength(1));
+    // A tick starts a read that hangs, and its limit passes.
+    await vi.advanceTimersByTimeAsync(15);
+    await disk.held();
+    expect(warnings.filter((w) => w.message === SLOW)).toHaveLength(1);
     const atHang = disk.calls();
     // Twenty ticks later: no new read beside the hung one, which would hang too.
-    await new Promise((r) => setTimeout(r, 200));
+    await vi.advanceTimersByTimeAsync(200);
     void locales.refresh();
     expect(disk.busy()).toBe(1);
     expect(disk.calls()).toBe(atHang);
@@ -487,28 +549,38 @@ describe("LOCALES_DIR", () => {
   });
 
   test("a hung read that answers late is used, and the background reads go on after it", async () => {
+    fakeClock();
     await file("de.json", { "shell.nav.library": "Bibliothek" });
     const disk = testFs();
     // The first read hangs on de.json, holding what the folder held then.
     disk.gate.holdNextReadOf = "de.json";
-    const locales = await started({ dir, log, fs: disk.fs, readLimitMs: 15, refreshMs: 25 });
-    await vi.waitFor(() => expect(warnings.filter((w) => w.message === NOT_YET)).toHaveLength(1));
+    const locales = createLocales({ dir, log, fs: disk.fs, readLimitMs: 15, refreshMs: 25 });
+    opened.push(locales);
+    const ready = locales.ready();
+    // The first read has reached de.json before the limit can pass.
+    await disk.held();
+    await vi.advanceTimersByTimeAsync(15);
+    await ready;
+    expect(warnings.filter((w) => w.message === NOT_YET)).toHaveLength(1);
     await file("it.json", { "shell.nav.library": "Libreria" });
     const later = new Date(Date.now() + 5_000);
     await utimes(dir, later, later);
     // While it hangs, no tick starts another read.
     const atHang = disk.calls();
-    await new Promise((r) => setTimeout(r, 100));
+    await vi.advanceTimersByTimeAsync(100);
     expect(disk.calls()).toBe(atHang);
     expect(await locales.available()).not.toContain("it");
     // It answers, late: its languages are offered and the log says so.
     disk.release();
-    await vi.waitFor(async () => expect(await locales.available()).toContain("de"));
+    await locales.refresh();
+    expect(await locales.available()).toContain("de");
     expect(warnings.filter((w) => w.message === READ_AT_LAST)).toHaveLength(1);
-    // The next tick reads the folder as it is now.
-    await vi.waitFor(async () => expect(await locales.available()).toContain("it"), {
-      timeout: 2_000,
-    });
+    // The next tick reads the folder as it is now: it starts a read of its own.
+    const beforeTick = disk.calls();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(disk.calls()).toBeGreaterThan(beforeTick);
+    await locales.refresh();
+    expect(await locales.available()).toContain("it");
   });
 
   test("startup waits for the first read no longer than the read limit", async () => {

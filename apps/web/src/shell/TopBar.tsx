@@ -4,7 +4,7 @@
 // reads. From a library filtered by creator or collection (?creator=,
 // ?collection=, the Creators and Collections pages' Show in the library) the search keeps those
 // filters (issue #194); from any other page it starts a search of its own.
-// Add opens the upload dialog, which main.tsx passes in as onAdd;
+// Add opens the upload dialog, which App.tsx passes in as onAdd;
 // the button is disabled only when no onAdd is given (as in tests).
 // The box follows the URL: the shell stays mounted across routes, so on every
 // navigation (a search, Back, Forward, a sidebar link) the box is reset to

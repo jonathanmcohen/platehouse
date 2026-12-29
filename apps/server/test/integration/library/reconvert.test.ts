@@ -4,10 +4,12 @@
 // .3mf in the bucket, leaves every description it cannot prove untouched as
 // it is, and records itself so a second run does nothing. The decisions
 // themselves are unit-tested in test/library/reconvert.test.ts.
+import { randomUUID } from "node:crypto";
 import { CONVERTER_VERSION } from "@platehouse/makerworld";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { descriptionSha256 } from "../../../src/library/description-hash.js";
+import { LICENCE_OUTCOMES } from "../../../src/library/licence-fill.js";
 import {
   createDescriptionReconvert,
   type DescriptionReconvert,
@@ -377,7 +379,7 @@ describe("a run", () => {
   test("does nothing and records nothing while another run holds the step", async () => {
     const old = await ingestMakerWorld(HTML);
     await asBefore011(old.modelId, BY_RC);
-    const held = await descriptionsRepo(env.db).exclusive(RECONVERT_STEP, async (_lost) =>
+    const held = await descriptionsRepo(env.db).exclusive(RECONVERT_STEP, async () =>
       reconvert().run.run(),
     );
     expect(held).toBeNull();
@@ -569,6 +571,10 @@ describe("a description found unproven", () => {
     await runToEnd(second.run);
     expect(second.read).toContain(m.fileId);
     expect(second.read).toContain(added.fileId);
+    expect(await unprovenMarker(m.modelId)).toEqual({
+      descriptionUnprovenFileId: added.fileId,
+      descriptionUnprovenSha256: descriptionSha256(BY_HAND),
+    });
   });
 
   test("is read again once its description changed", async () => {
@@ -634,5 +640,16 @@ describe("a description found unproven", () => {
         select encode(sha256(convert_to(${text}, 'UTF8')), 'hex') as h`.execute(env.db);
       expect(rows[0]?.h).toBe(descriptionSha256(text));
     }
+  });
+});
+
+describe("finishing an upgrade step", () => {
+  test("totals exactly the outcomes it is given, whatever the step's name", async () => {
+    const repo = descriptionsRepo(env.db);
+    await repo.count("upgrade-check", randomUUID(), "filled");
+
+    const totals = await repo.finishStep("upgrade-check", LICENCE_OUTCOMES);
+
+    expect(totals).toEqual({ checked: 1, filled: 1, none: 0, kept: 0, unreadable: 0 });
   });
 });

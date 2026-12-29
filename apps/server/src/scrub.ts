@@ -24,7 +24,7 @@ export const SCRUB_MAX_CHARS = 1_000;
 /**
  * Longest render or conversion message shown by scrubDerivedMessage. The
  * slicer stores at most the last 2000 characters of OpenSCAD's or the STEP
- * converter's output (apps/slicer/src/sandbox.ts tailLines), and derived.ts
+ * converter's output (apps/slicer/src/sandbox.ts tailLines), and derived/render-recorder.ts
  * can put a sentence of about 150 characters in front of it
  * (PREVIOUS_RENDERS_SENTENCE and "OpenSCAD said:"), so this shows any
  * message the app stores whole.

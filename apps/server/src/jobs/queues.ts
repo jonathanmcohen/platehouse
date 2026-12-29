@@ -17,7 +17,7 @@
 //   (ingest/orphans.ts) daily at 04:00 local time, the upload handler's sweep of
 //   partial uploads untouched for 24 hours (uploads/tus.ts) every hour,
 //   the estimates module's Orca-version poll every 10 minutes, the render check
-//   (derived/derived.ts's checkRenders) every 15 minutes (CHECK_RENDERS_CRON),
+//   (derived/check.ts's checkRenders) every 15 minutes (CHECK_RENDERS_CRON),
 //   the delete of login sessions past either expiry daily at 04:35 local
 //   time (PURGE_SESSIONS_CRON), and issue #316's preview backfill every 5
 //   minutes (BACKFILL_PREVIEWS_CRON), which also runs once at startup and is
@@ -32,13 +32,13 @@
 //   their own, one job at a time, so duplicate jobs collapse and maintenance
 //   tasks never wait behind it.
 // The server (main.ts) passes a ServerQueueDeps, which requires
-// slicerJobs, pollOrca, onIngested, checkRenders and backfillPreviews, so it
+// slicerJobs, pollOrca, onIngested, checkRenders, backfillPreviews and requeueSandboxOff, so it
 // cannot leave a queue without its worker or those schedules without their handlers. The
 // session delete (purgeSessions) is optional in both; the server
 // test checks that the running server schedules and runs every maintenance
 // task, that one included.
 import type { JobWithMetadata, PgBoss } from "pg-boss";
-import { CHECK_RENDERS_CRON } from "../derived/derived.js";
+import { CHECK_RENDERS_CRON } from "../derived/kinds.js";
 import type { IngestInput, IngestResult } from "../ingest/ingest.js";
 import { INGEST_CONCURRENCY } from "../ingest/read-limit.js";
 import { RECONVERT_PAUSED } from "../library/reconvert.js";
@@ -138,6 +138,14 @@ export const MAINTENANCE_TASKS = {
 } as const;
 
 /**
+ * Maintenance-queue tasks a request sends, each a job { task }. They are never
+ * scheduled, so they are not in MAINTENANCE_TASKS, whose every entry has a
+ * schedule and an Activity label. Empty trash (app-api/organise.ts) sends
+ * emptyTrash once it has marked the models to purge.
+ */
+export const ON_DEMAND_TASKS = { emptyTrash: "empty-trash" } as const;
+
+/**
  * The upgrade queue's one-time steps: the description re-conversion (#357,
  * library/reconvert.ts) and then the licence fill (#445,
  * library/licence-fill.ts), as one task that runs them in that order and is
@@ -209,11 +217,11 @@ function reconvertSliceMs(expireInSeconds: number): number {
 }
 
 /**
- * Every 5 minutes (issue #316): the preview backfill (derived/derived.ts's
+ * Every 5 minutes (issue #316): the preview backfill (derived/backfill.ts's
  * backfillPreviews), which queues one batch of STL and STEP previews when
  * none of the last is still waiting, and does nothing once every file has
  * one. It also runs once at startup. It is the backstop: a new batch is also
- * sent as soon as one finishes (derived/derived.ts's nextBackfillBatch, #417),
+ * sent as soon as one finishes (derived/backfill.ts's nextBackfillBatch, #417),
  * so this schedule only starts the backfill and restarts it if that chain breaks.
  */
 export const BACKFILL_PREVIEWS_CRON = "*/5 * * * *";
@@ -271,6 +279,14 @@ export interface QueueDeps {
   ingestFile(input: IngestInput): Promise<IngestResult>;
   /** The trash's purgeExpired (library/trash.ts). */
   purgeExpired(now: Date): Promise<unknown>;
+  /**
+   * Empty trash's job (ON_DEMAND_TASKS.emptyTrash): the trash's purgeMarked
+   * (library/trash.ts), which purges the models Empty trash marked. Its
+   * signal aborts when the server stops (shutdown) or pg-boss ends the job,
+   * and the run stops before its next model. Optional here so the tests that
+   * start the queues for other work need not pass it; the server passes it.
+   */
+  emptyTrash?(signal: AbortSignal): Promise<unknown>;
   /** The orphan sweep (ingest/orphans.ts's sweepOrphans). */
   sweepOrphans(now: Date): Promise<unknown>;
   /**
@@ -292,7 +308,7 @@ export interface QueueDeps {
   /** The sweep of stale partial uploads (uploads/tus.ts's sweepStaleUploads). */
   sweepUploads(now: Date): Promise<unknown>;
   /**
-   * The render check (derived/derived.ts's checkRenders), when given:
+   * The render check (derived/check.ts's checkRenders), when given:
    * scheduled every 15 minutes (CHECK_RENDERS_CRON).
    */
   checkRenders?(now: Date): Promise<unknown>;
@@ -318,18 +334,19 @@ export interface QueueDeps {
   reconvertPending?(): Promise<boolean>;
   /**
    * Aborted by the server as soon as its stop() begins, before pg-boss is
-   * stopped, so work in hand ends at once (the description re-conversion).
+   * stopped, so work in hand ends at once (the description re-conversion
+   * and Empty trash's job).
    */
   shutdown?: AbortSignal;
   /**
-   * The preview backfill (derived/derived.ts's backfillPreviews, issue
+   * The preview backfill (derived/backfill.ts's backfillPreviews, issue
    * #316), when given: scheduled every 5 minutes (BACKFILL_PREVIEWS_CRON)
    * and run once at startup by startQueues itself.
    */
   backfillPreviews?(now: Date): Promise<unknown>;
   /**
    * Queues again the files a slicer with its sandbox off refused (derived/
-   * derived.ts's requeueSandboxOff), when given: run right after each
+   * backfill.ts's requeueSandboxOff), when given: run right after each
    * preview backfill, on the same schedule and at startup.
    */
   requeueSandboxOff?(now: Date): Promise<unknown>;
@@ -357,6 +374,8 @@ export type ServerQueueDeps = QueueDeps &
       | "reconvertDescriptions"
       | "reconvertPending"
       | "backfillPreviews"
+      | "requeueSandboxOff"
+      | "emptyTrash"
     >
   >;
 
@@ -512,7 +531,7 @@ export async function startQueues(boss: PgBoss, deps: QueueDeps): Promise<void> 
       if (stopping.signal.aborted) return;
       await sendReconvert().catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        console.error(`queues: sending the next re-conversion job: ${message.slice(0, 200)}`);
+        console.error(`queues: sending the next upgrade-step job: ${message.slice(0, 200)}`);
       });
     } else if (result !== null) {
       await unscheduleReconvert().catch(() => undefined);
@@ -526,7 +545,9 @@ export async function startQueues(boss: PgBoss, deps: QueueDeps): Promise<void> 
       if (deps.reconvertPending && (await deps.reconvertPending())) await sendReconvert();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`queues: moving the re-conversion job to upgrade: ${message.slice(0, 200)}`);
+      console.error(
+        `queues: moving the upgrade-step job to the upgrade queue: ${message.slice(0, 200)}`,
+      );
     }
   };
 
@@ -608,9 +629,29 @@ export async function startQueues(boss: PgBoss, deps: QueueDeps): Promise<void> 
           return;
         case MAINTENANCE_TASKS.backfillPreviews:
           if (!deps.backfillPreviews) throw new Error("No preview backfill is registered");
-          await deps.backfillPreviews(new Date());
-          await deps.requeueSandboxOff?.(new Date());
+          // The requeue always runs, so a backfill that keeps failing never
+          // leaves the sandbox-off rows waiting. Its own error is logged and
+          // never replaces the backfill's, which is rethrown last.
+          try {
+            await deps.backfillPreviews(new Date());
+          } finally {
+            try {
+              await deps.requeueSandboxOff?.(new Date());
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`queues: sandbox requeue: ${message.slice(0, 200)}`);
+            }
+          }
           return;
+        case ON_DEMAND_TASKS.emptyTrash: {
+          if (!deps.emptyTrash) throw new Error("No Empty trash is registered");
+          // The two signals reconvertJob reads: the server's stop and the job's own.
+          const signal = AbortSignal.any(
+            deps.shutdown ? [deps.shutdown, job.signal] : [job.signal],
+          );
+          await deps.emptyTrash(signal);
+          return;
+        }
         default:
           throw new Error(`Unknown maintenance task: ${String(job.data.task).slice(0, 64)}`);
       }
@@ -647,7 +688,7 @@ export async function startQueues(boss: PgBoss, deps: QueueDeps): Promise<void> 
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`queues: queueing the description re-conversion: ${message.slice(0, 200)}`);
+      console.error(`queues: queueing the upgrade steps: ${message.slice(0, 200)}`);
     }
   }
 

@@ -475,7 +475,7 @@ describe("readInboxFailures", () => {
 
   // Whoever can write the inbox can write failed/ too, and need not be a
   // member: a reason file is opened as the watcher opens a settled file
-  // (inbox/watch.ts OPEN_SETTLED), never through a symlink and never
+  // (inbox/copy.ts OPEN_SETTLED), never through a symlink and never
   // waiting on a FIFO, and only a regular file is read.
   test("a reason file swapped for a symlink after the listing is not followed", async () => {
     const failed = join(dir, "failed");
@@ -673,7 +673,7 @@ describe("a failed render on the Activity page", () => {
   /**
    * A long OpenSCAD run as the slicer stores it: the last lines of its
    * output (the slicer keeps at most 20 lines and 2000 characters), its
-   * ERROR line last, after the sentence derived.ts puts in front when the
+   * ERROR line last, after the sentence render-recorder.ts puts in front when the
    * file still shows an earlier version's renders. Cleaned, it is longer
    * than SCRUB_MAX_CHARS, so cutting it to its start loses the ERROR line.
    */
@@ -1103,6 +1103,36 @@ describe("a description re-conversion on the Activity page", () => {
       });
     });
 
+    test("carries the kernel cause when the sandbox is off with one", async () => {
+      const slicer = await slicerBlock(
+        healthWith({
+          state: "off",
+          reason: "old_kernel",
+          detail: "x",
+          allowUnsandboxed: false,
+          kernel: "landlock_fix_missing",
+        }),
+      );
+      expect(slicer.sandboxKernel).toBe("landlock_fix_missing");
+    });
+
+    test("has no kernel cause when the slicer sends none, or the sandbox is on or failed its check", async () => {
+      const noCause = await slicerBlock(
+        healthWith({ state: "off", reason: "old_kernel", detail: "x", allowUnsandboxed: false }),
+      );
+      const on = await slicerBlock(
+        healthWith({ state: "on", reason: null, detail: null, allowUnsandboxed: false }),
+      );
+      const check = await slicerBlock(
+        healthWith({ state: "off", reason: "check_failed", detail: "x", allowUnsandboxed: false }),
+      );
+      expect([noCause.sandboxKernel, on.sandboxKernel, check.sandboxKernel]).toEqual([
+        null,
+        null,
+        null,
+      ]);
+    });
+
     test("never carries the slicer's own detail", async () => {
       const slicer = await slicerBlock(
         healthWith({
@@ -1121,6 +1151,7 @@ describe("a description re-conversion on the Activity page", () => {
         reachable: false,
         sandbox: null,
         sandboxReason: null,
+        sandboxKernel: null,
         unsandboxed: null,
       });
     });

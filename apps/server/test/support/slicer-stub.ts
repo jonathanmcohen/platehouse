@@ -70,6 +70,8 @@ export interface StubCall {
   printer: string;
   plate: number;
   bytes: number;
+  /** The request carried move=1. */
+  move: boolean;
 }
 
 /**
@@ -101,7 +103,7 @@ function sandboxOffBody(answer: SandboxOffAnswer): SandboxOffBody {
 /** What the stub does with one slice request. */
 export type StubOutcome =
   /** 200 ok with numbers; time and weight default from the plate number. */
-  | { kind: "ok"; timeSeconds?: number; weightGrams?: number }
+  | { kind: "ok"; timeSeconds?: number; weightGrams?: number; moved?: true }
   /** 200 failed with a contract reason. */
   | { kind: "failed"; code: number | null; reason: Reason; detail: string }
   /** 409 busy, before the body is read, connection closed. */
@@ -258,10 +260,14 @@ export interface SlicerStub {
   calls: StubCall[];
   /** How many times GET /v1/profiles was asked. */
   readonly profileRequests: number;
+  /** The query string of every GET /v1/health, as sent ("" for none, "?kernel=1" for the kernel cause). */
+  readonly healthSearches: string[];
   /** The Orca version /v1/health, /v1/profiles and every slice report. */
   setOrca(version: string): void;
   /** The sandbox state /v1/health reports; "on" with no reason is the default. */
   setSandbox(sandbox: Health["sandbox"]): void;
+  /** Whether /v1/health says canMove: true (the default), or leaves the field out, as an older slicer does. */
+  setCanMove(canMove: boolean): void;
   /** Decides each slice request's outcome; the default is ok. */
   onSlice(decide: (call: StubCall, n: number) => StubOutcome): void;
   /** Holds every slice answer until release() is called (ok answers keep their outcome). */
@@ -345,10 +351,12 @@ export async function startSlicerStub(
     detail: null,
     allowUnsandboxed: false,
   };
+  let canMove = true;
   const printers = opts.printers ?? STUB_PRINTERS;
   const filaments = opts.filaments ?? STUB_FILAMENTS;
   const calls: StubCall[] = [];
   let profileRequests = 0;
+  const healthSearches: string[] = [];
   let decide: (call: StubCall, n: number) => StubOutcome = () => ({ kind: "ok" });
   let gate: Promise<void> | null = null;
   const sockets = new Set<Socket>();
@@ -366,7 +374,12 @@ export async function startSlicerStub(
       );
     }
     const length = Number(req.headers["content-length"] ?? "0");
-    const call: StubCall = { printer: query.data.printer, plate: query.data.plate, bytes: length };
+    const call: StubCall = {
+      printer: query.data.printer,
+      plate: query.data.plate,
+      bytes: length,
+      move: query.data.move === "1",
+    };
     calls.push(call);
     const outcome = decide(call, calls.length);
     if (outcome.kind === "busy") {
@@ -444,6 +457,7 @@ export async function startSlicerStub(
         filaments: sliced,
         wallMs: 5,
         peakRssBytes: 1_000_000,
+        ...(outcome.moved ? { moved: true } : {}),
       }),
     );
   }
@@ -535,6 +549,7 @@ export async function startSlicerStub(
       }
       switch (route) {
         case "GET /v1/health":
+          healthSearches.push(url.search);
           return sendJson(
             res,
             200,
@@ -543,6 +558,7 @@ export async function startSlicerStub(
               orca,
               openscad: "2026.11-RC0",
               busy: false,
+              ...(canMove ? { canMove } : {}),
               sandbox,
               timeouts: {
                 sliceSeconds: 180,
@@ -593,6 +609,7 @@ export async function startSlicerStub(
     url: `http://127.0.0.1:${port}`,
     renders,
     calls,
+    healthSearches,
     get profileRequests() {
       return profileRequests;
     },
@@ -601,6 +618,9 @@ export async function startSlicerStub(
     },
     setSandbox(next) {
       sandbox = next;
+    },
+    setCanMove(next) {
+      canMove = next;
     },
     onSlice(fn) {
       decide = fn;

@@ -158,8 +158,8 @@ Before and after the steps above, when you go from 0.1.0 to 0.1.1:
   shows the slicer as **Not reachable**, and preview pictures wait for the slicer for up to 2
   hours (see [Troubleshooting](./troubleshooting.md#estimates)).
 - **Check the host's kernel** with `uname -r` before you upgrade. 0.1.1 runs estimates and STEP
-  conversions inside the slicer's sandbox too, which needs Linux 6.12 or newer. On an older
-  kernel, pictures and OpenSCAD renders are off, and estimates and STEP conversions stop unless
+  conversions inside the slicer's sandbox too, which needs a kernel with Landlock ABI 6 (see
+  [What you need](./install.md#what-you-need)). On a kernel without it, pictures and OpenSCAD renders are off, and estimates and STEP conversions stop unless
   `SLICER_ALLOW_UNSANDBOXED=true` is set on the slicer (see [Security](./security.md#the-slicer-sandbox)
   for what that gives up). The example Compose file shipped with 0.1.1 has that line commented
   out, so to set it, add this line under the `platehouse-slicer` service's `environment:` in
@@ -182,9 +182,10 @@ Before and after the steps above, when you go from 0.1.0 to 0.1.1:
   [Sign-in](./sign-in.md#what-platehouse-asks-of-the-provider)). Every other session carries on.
 - **Older tokens have no maker.** Settings now shows who made each API token. Tokens made with
   0.1.0 show "Made by an unknown user (before Platehouse recorded who made each token)"; they keep
-  working. Sign out everywhere never revokes a token with no recorded maker, so after the upgrade
-  check the token list in Settings and revoke any such token you cannot account for (see
-  [Sign-in](./sign-in.md#the-allowed-group), step 3 of cutting someone off).
+  working. From 0.1.2, Sign out everywhere can revoke them with a second box (see
+  [Sign-in](./sign-in.md#the-allowed-group), step 2 of cutting someone off), though a shared
+  script may stop working. Checking the token list in Settings after the upgrade is still a good
+  idea.
 - **Background work after the first start.** Older STL and STEP files get their preview pictures
   in the background ("Preview pictures for older STL and STEP files" under **Scheduled jobs** on
   the Activity page). MakerWorld descriptions imported before 0.1.1 are converted again from their
@@ -202,8 +203,8 @@ app image, and that version tag is the pin. `orca-X.Y.Z` follows the newest buil
 OrcaSlicer version from main or a release, never a release candidate, and `stable` the newest such
 build of any OrcaSlicer version. You move to a new release with the Upgrading steps above, which
 change both tags together. From 0.1.1 on, upgrade them together in any case: the 0.1.1 app refuses
-an older slicer, pictures and OpenSCAD renders need Linux 6.12 or newer, and on Linux older than
-6.12 estimates and STEP conversions stop unless `SLICER_ALLOW_UNSANDBOXED=true` is set on the
+an older slicer, pictures and OpenSCAD renders need a kernel with Landlock ABI 6 (see
+[What you need](./install.md#what-you-need)), and without one estimates and STEP conversions stop unless `SLICER_ALLOW_UNSANDBOXED=true` is set on the
 slicer. See [Upgrading to 0.1.1](#upgrading-to-011).
 
 When the slicer's OrcaSlicer version changes, Platehouse re-estimates the library in the
@@ -278,7 +279,7 @@ kills it sooner can cut off a running job.
 Such a tool pulls the tag a container already uses again, and recreates the container when that
 tag now names a newer image. It never changes the tag:
 
-- With the version tags the example pins, such as `0.1.1`, it finds nothing new, because a
+- With the version tags the example pins, such as `0.1.2`, it finds nothing new, because a
   version tag does not move. Upgrade by hand, with the steps above.
 - Moving tags, such as the app's `latest` and the slicer's `stable`, can leave the app and the
   slicer on different versions. Each container is updated on its own, so one can be pulled before

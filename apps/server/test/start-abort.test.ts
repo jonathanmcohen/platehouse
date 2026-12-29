@@ -3,7 +3,13 @@
 // process at once instead of waiting for a step that may never finish.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
-import { type Server, START_ABORT_WAIT_MS, start, stopWhileStarting } from "../src/main.js";
+import {
+  type Server,
+  START_ABORT_WAIT_MS,
+  settleStart,
+  start,
+  stopWhileStarting,
+} from "../src/main.js";
 
 function config() {
   return loadConfig({
@@ -97,5 +103,34 @@ describe("stopWhileStarting", () => {
 
   test("waits 5 s for start() to unwind", () => {
     expect(START_ABORT_WAIT_MS).toBe(5_000);
+  });
+});
+
+describe("settleStart", () => {
+  test("an aborted start whose rejection is the abort's reason resolves quietly", async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const starting = Promise.reject(abort.signal.reason);
+    await expect(settleStart(abort, starting)).resolves.toBeUndefined();
+  });
+
+  test("an aborted start that fails with another error rethrows it", async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const error = new Error("synthetic: migrate failed");
+    await expect(settleStart(abort, Promise.reject(error))).rejects.toBe(error);
+  });
+
+  test("a start that fails with no abort rethrows", async () => {
+    const abort = new AbortController();
+    const error = new Error("synthetic: db down");
+    await expect(settleStart(abort, Promise.reject(error))).rejects.toBe(error);
+  });
+
+  test("a start that resolves gives the server, even after an abort", async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const server = { stop: async () => {} } as unknown as Server;
+    await expect(settleStart(abort, Promise.resolve(server))).resolves.toBe(server);
   });
 });

@@ -94,6 +94,32 @@ function derivedWith(overrides: Partial<DerivedDeps>) {
   });
 }
 
+/** A slicer whose health says its sandbox is on, and a batch that takes every file waiting for it. */
+function sandboxOn(): Partial<DerivedDeps> {
+  return {
+    backfillBatch: 1000,
+    slicerState: {
+      current: async () => ({
+        timeouts: { sliceSeconds: 180, scadSeconds: 120, stepSeconds: 120, uploadSeconds: 600 },
+        sandbox: { state: "on", reason: null, detail: null, allowUnsandboxed: false },
+      }),
+    },
+  };
+}
+
+/** Every job a sandbox requeue has sent, in any state, for any file in this database. */
+async function requeueJobs() {
+  return env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { requeue: true } });
+}
+
+/** A requeue run does nothing while a job of an earlier run is still queued: lets those go first. */
+async function noRequeueQueued() {
+  await until(
+    () => env.boss.findJobs<DerivedJob>(QUEUE.slicer, { data: { requeue: true }, queued: true }),
+    (jobs) => jobs.length === 0,
+  );
+}
+
 describe("OpenSCAD renders", () => {
   test("a .scad upload produces an STL and a PNG blob", async () => {
     const text = unique("upload");
@@ -453,33 +479,127 @@ describe("a slicer that cannot render right now (uses no retry)", () => {
     env.stub.renders.reset();
   });
 
-  test("a replacement sent while the sandbox is off is not saved: the previous version and its renders stay", async () => {
-    const { modelId, fileId } = await uploadScad(unique("sandbox before"));
-    const before = await settledFile(env, fileId);
-    const oldBlobs = await blobsOf(env, modelId);
-    env.stub.renders.reset();
+  test.each([
+    ["old_kernel", DERIVED_MESSAGES.replaceSandboxOffKernel, DERIVED_MESSAGES.sandboxOffKernel],
+    ["check_failed", DERIVED_MESSAGES.replaceSandboxOffCheck, DERIVED_MESSAGES.sandboxOffCheck],
+  ] as const)(
+    "a replacement sent while the sandbox is off (%s) is not saved and says so: the previous version and its renders stay",
+    async (reason, sentence, renderSentence) => {
+      const { modelId, fileId } = await uploadScad(unique(`sandbox before ${reason}`));
+      const before = await settledFile(env, fileId);
+      const oldBlobs = await blobsOf(env, modelId);
+      env.stub.renders.reset();
 
-    env.stub.renders.always("/v1/scad/stl", sandboxOff("old_kernel"));
-    const { sourceBlobId } = await env.derived.replaceFile(
-      fileId,
-      await writeUpload(env, unique("sandbox after")),
-    );
-    const after = await until(
-      () => env.repos.files.get(fileId),
-      (f) => f?.derivedStatus === "failed",
-    );
-    expect(after).toMatchObject({
-      blobId: before.blobId,
-      renderStlBlobId: before.renderStlBlobId,
-      renderPngBlobId: before.renderPngBlobId,
-      derivedMessage: DERIVED_MESSAGES.sandboxOffKernel,
-    });
-    const kept = new Set((await blobsOf(env, modelId)).map((b) => b.id));
-    for (const old of oldBlobs) expect(kept.has(old.id)).toBe(true);
-    expect(kept.has(sourceBlobId)).toBe(false);
-    expect(env.stub.renders.callsTo("/v1/scad/stl")).toHaveLength(1);
-    env.stub.renders.reset();
-  });
+      env.stub.renders.always("/v1/scad/stl", sandboxOff(reason));
+      const { sourceBlobId } = await env.derived.replaceFile(
+        fileId,
+        await writeUpload(env, unique(`sandbox after ${reason}`)),
+      );
+      const after = await until(
+        () => env.repos.files.get(fileId),
+        (f) => f?.derivedStatus === "failed",
+      );
+      expect(after, `the file after a replacement refused for ${reason}`).toMatchObject({
+        blobId: before.blobId,
+        renderStlBlobId: before.renderStlBlobId,
+        renderPngBlobId: before.renderPngBlobId,
+        derivedMessage: sentence,
+      });
+      // The staged source goes after the file is marked, before its job ends.
+      const jobsBefore = (await settledJobs(env, fileId)).length;
+      const kept = new Set((await blobsOf(env, modelId)).map((b) => b.id));
+      for (const old of oldBlobs) expect(kept.has(old.id)).toBe(true);
+      expect(kept.has(sourceBlobId)).toBe(false);
+      expect(env.stub.renders.callsTo("/v1/scad/stl")).toHaveLength(1);
+
+      // A second file, whose first render is refused, is one the requeue
+      // takes, so a run that queues nothing at all does not pass. A file with
+      // a live job is never queued again, so its job ends first, as the
+      // replaced file's have.
+      const control = await uploadScad(unique(`sandbox control ${reason}`));
+      expect(await settledFile(env, control.fileId), "the control file").toMatchObject({
+        derivedStatus: "failed",
+        derivedMessage: renderSentence,
+      });
+      await settledJobs(env, control.fileId);
+      env.stub.renders.reset();
+
+      // A requeue run, with the sandbox on, never picks the message up. Other
+      // files in this suite that a sandbox refusal left failed may be queued
+      // beside the control, and the run counts each job it sends.
+      await noRequeueQueued();
+      const requeuedBefore = (await requeueJobs()).length;
+      const queued = await derivedWith(sandboxOn()).requeueSandboxOff(new Date());
+      expect(queued, "files the requeue says it queued").toBeGreaterThanOrEqual(1);
+      expect((await requeueJobs()).length - requeuedBefore, "requeue jobs it sent").toBe(queued);
+      expect(
+        (await jobsFor(control.fileId)).filter((j) => j.data.requeue === true),
+        "requeue jobs of the control file",
+      ).toHaveLength(1);
+      expect((await jobsFor(fileId)).length, `jobs of the file after the requeue (${reason})`).toBe(
+        jobsBefore,
+      );
+      expect(await env.repos.files.get(fileId), "the file after the requeue").toMatchObject({
+        derivedStatus: "failed",
+        derivedMessage: sentence,
+      });
+      // The control is the newest file queued, so its job is the last to run.
+      await settledJobs(env, control.fileId);
+    },
+  );
+
+  test.each([
+    ["old_kernel", DERIVED_MESSAGES.sandboxOffKernel],
+    ["check_failed", DERIVED_MESSAGES.sandboxOffCheck],
+  ] as const)(
+    "a replacement refused while the sandbox is off, of a file that never rendered, is rendered from its own source once the sandbox is on (%s)",
+    async (reason, sentence) => {
+      env.stub.renders.always("/v1/scad/stl", sandboxOff(reason));
+      const text = unique(`never rendered ${reason}`);
+      const { modelId, fileId } = await uploadScad(text);
+      const before = await settledFile(env, fileId);
+      expect(before, "the file after its first render was refused").toMatchObject({
+        renderStlBlobId: null,
+        derivedStatus: "failed",
+        derivedMessage: sentence,
+      });
+
+      await env.derived.replaceFile(
+        fileId,
+        await writeUpload(env, unique(`never rendered, replacement ${reason}`)),
+      );
+      // Its jobs have ended, so none of them stops the requeue below.
+      await settledJobs(env, fileId);
+      expect(
+        await env.repos.files.get(fileId),
+        "the file after the replacement was refused",
+      ).toMatchObject({
+        blobId: before.blobId,
+        derivedStatus: "failed",
+        derivedMessage: sentence,
+      });
+
+      env.stub.renders.reset();
+      await noRequeueQueued();
+      expect(
+        await derivedWith(sandboxOn()).requeueSandboxOff(new Date()),
+        "files the requeue queued",
+      ).toBeGreaterThanOrEqual(1);
+      const requeued = (await jobsFor(fileId)).filter((j) => j.data.requeue === true);
+      expect(requeued, "requeue jobs of the file").toHaveLength(1);
+      expect(requeued[0]?.data.sourceBlobId).toBe(before.blobId);
+
+      const after = await settledFile(env, fileId);
+      expect(after, "the file after the requeued render").toMatchObject({
+        blobId: before.blobId,
+        derivedStatus: "ok",
+        derivedMessage: null,
+      });
+      const stl = (await blobsOf(env, modelId)).find((b) => b.id === after.renderStlBlobId);
+      expect(await readObject(env, stl?.key ?? "")).toEqual(renderedBytes("/v1/scad/stl", text));
+      await settledJobs(env, fileId);
+    },
+  );
 });
 
 /** How long a job waits for a slicer that is down before the render ends. */

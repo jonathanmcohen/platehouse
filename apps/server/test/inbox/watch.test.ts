@@ -705,7 +705,7 @@ describe("after ingest", () => {
         return 1;
       },
     };
-    // The wiring the watch.ts header gives the server, as written there.
+    // The wiring watch.ts gives the server above createInboxWatcher, as written there.
     const w = createInboxWatcher({
       ...without,
       onIngested: (r) => estimates.enqueueFile(r.fileId),
@@ -1719,6 +1719,49 @@ describe("putting a file back under its name without hard links", () => {
     const fileId = again.imported[0]?.fileId ?? "";
     expect(fake.stored.get(fileId)?.sha256).toEqual(sha256(Buffer.from(SECOND)));
     expect(await readdir(inbox)).toEqual([]);
+  });
+
+  test("a file renamed over the held name before the copy is not copied", async () => {
+    const fake = fakeIngest();
+    const path = join(inbox, "part.stl");
+    const created: string[] = [];
+    fsHooks.beforeCreate = async (newPath) => {
+      if (newPath === path) created.push(newPath);
+    };
+    // Link is refused, and in that moment another file is renamed over the
+    // held file's name in its holding folder.
+    let swappedHeld = false;
+    fsHooks.beforeLink = async (newPath, existingPath) => {
+      if (newPath !== path || !isHeld(existingPath, path)) return;
+      swappedHeld = true;
+      const beside = `${existingPath}.swap`;
+      writeFileSync(beside, THIRD);
+      renameSync(beside, existingPath);
+      throw coded(`EPERM: operation not permitted, link '${newPath}'`, "EPERM");
+    };
+    let swapped = false;
+    const w = watcher(fake, {
+      storedFile: async (id) => {
+        if (!swapped) {
+          swapped = true;
+          renameOverSync("part.stl", SECOND);
+        }
+        return fake.stored.get(id);
+      },
+    });
+    await writeFile(path, FIRST);
+    await w.pollOnce();
+    const pass = await tick(w, 15_000);
+
+    expect(swappedHeld).toBe(true);
+    // Nothing is put back under the name, and nothing was created there.
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(created).toEqual([]);
+    expect(pass.failed).toEqual([{ name: "part.stl", reason: PUT_BACK_FAILED_REASON }]);
+    // The swapped file is kept whole in failed, and no copy is left behind.
+    expect(await readFile(join(inbox, FAILED_DIR, "part.stl"), "utf8")).toBe(THIRD);
+    const left = await readdir(inbox, { recursive: true });
+    expect(left.filter((entry) => basename(entry).startsWith(HOLD_COPY_PREFIX))).toEqual([]);
   });
 
   test.each([
@@ -3445,6 +3488,43 @@ describe("a temp folder that will not take the copy", () => {
     },
   );
 
+  test("once the temp folder takes a copy again it says so once, and a later copy fault starts its wait again at BACKOFF_FIRST_MS", async () => {
+    const [, breakEnospc] = breakers[0] ?? [];
+    if (breakEnospc === undefined) throw new Error("the ENOSPC breaker is missing");
+    const fake = fakeIngest();
+    const w = watcher(fake);
+    const first = join(inbox, "a.stl");
+    await writeFile(first, "solid a\nendsolid a\n");
+    const mend = await breakEnospc();
+    if (mend === undefined) throw new Error("the ENOSPC breaker cannot run here");
+    await w.pollOnce();
+    await tick(w, 15_000);
+    // The waits are 5, 10 and 20 s, so without the reset the next one would be 40 s.
+    await tick(w, 5_000);
+    await tick(w, 5_000);
+    await tick(w, 5_000);
+    await mend();
+    const early = await tick(w, 15_000);
+    expect(early.imported).toEqual([]);
+    const back = await tick(w, 5_000);
+    expect(back.imported.map((i) => i.name)).toEqual(["a.stl"]);
+    expect(lines.filter((l) => l.includes("takes the copy again"))).toHaveLength(1);
+
+    // A later fault is a new one: its first wait is BACKOFF_FIRST_MS, not 40 s.
+    const second = join(inbox, "b.stl");
+    await writeFile(second, "solid b\nendsolid b\n");
+    await breakEnospc();
+    lines.length = 0;
+    await w.pollOnce();
+    await tick(w, 15_000);
+    const waits = lines.filter((l) => l.includes("The next try is in"));
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toContain("The next try is in 5 s");
+    expect(waits[0]).not.toContain("40 s");
+    expect(fake.calls).toEqual(["a.stl"]);
+    expect(await exists(second)).toBe(true);
+  });
+
   test("a TMP_DIR that is not a folder is an outage the temp folder check confirms, and the inbox imports once it is a folder", async () => {
     const tmp = join(root, "tmp");
     await writeFile(tmp, "a file where the temp folder should be\n");
@@ -4353,6 +4433,45 @@ describe("error text in inbox log lines", () => {
 });
 
 describe("polling", () => {
+  // Each pass lists the inbox once, so the listings count the passes. A real
+  // wait is needed: the claim is that nothing runs, and pollMs is 5 ms.
+  async function passesInOneQuarterSecond(w: ReturnType<typeof createInboxWatcher>) {
+    let passes = 0;
+    fsHooks.beforeReaddir = async (p) => {
+      if (p === inbox) passes += 1;
+    };
+    w.start();
+    await new Promise((r) => setTimeout(r, 250));
+    await w.stop();
+    return passes;
+  }
+
+  test("during an outage, start() runs no pass before the next check is due", async () => {
+    const fake = fakeIngest(() => {
+      throw new IngestError(
+        "storage_unavailable",
+        "Storage is unavailable right now; nothing was saved",
+      );
+    });
+    const { probes } = checks(() => true);
+    // The clock is static, so the next check stays 5 s away for the whole wait.
+    const w = watcher(fake, { pollMs: 5, probes });
+    await writeFile(join(inbox, "a.stl"), "solid a\nendsolid a\n");
+    await w.pollOnce();
+    const armed = await tick(w, 15_000);
+    expect(armed.waiting).toBe(true);
+    expect(await passesInOneQuarterSecond(w)).toBe(1);
+  });
+
+  test("with no outage, start() polls every pollMs", async () => {
+    const fake = fakeIngest();
+    const w = watcher(fake, { pollMs: 5 });
+    await writeFile(join(inbox, "a.stl"), "solid a\nendsolid a\n");
+    await w.pollOnce();
+    await tick(w, 15_000);
+    expect(await passesInOneQuarterSecond(w)).toBeGreaterThanOrEqual(5);
+  });
+
   test("a missing inbox folder is created", async () => {
     await rm(inbox, { recursive: true });
     const w = watcher(fakeIngest());

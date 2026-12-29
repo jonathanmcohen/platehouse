@@ -387,7 +387,7 @@ describe("only a commit whose outcome is not known is IngestOutcomeUnknown", () 
 });
 
 describe("a file id the caller chooses", () => {
-  // The inbox watcher (inbox/watch.ts) chooses the id so that, after a lost
+  // The inbox watcher (inbox/ids.ts) chooses the id so that, after a lost
   // answer, it can look up its own row and no other.
   test("is the file row's id and the id ingest answers with", async () => {
     const chosen = uuidv7();

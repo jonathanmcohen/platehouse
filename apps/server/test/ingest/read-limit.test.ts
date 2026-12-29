@@ -14,6 +14,7 @@ const reads = vi.hoisted(() => ({
   running: 0,
   peak: 0,
   started: 0,
+  hold: true,
   release: [] as Array<() => void>,
 }));
 
@@ -25,7 +26,7 @@ vi.mock("@platehouse/threemf", async (importOriginal) => {
       reads.running += 1;
       reads.started += 1;
       reads.peak = Math.max(reads.peak, reads.running);
-      await new Promise<void>((resolve) => reads.release.push(resolve));
+      if (reads.hold) await new Promise<void>((resolve) => reads.release.push(resolve));
       reads.running -= 1;
       return null;
     },
@@ -135,16 +136,40 @@ describe("ingestFile's .3mf reads", () => {
       },
     });
 
-  const store: IngestStore = {
-    async putBlob(stream: Readable) {
-      let size = 0;
-      for await (const chunk of stream) size += (chunk as Uint8Array).length;
-      return { sha256: Buffer.alloc(32), size };
-    },
-    async deleteBlobs() {},
-  };
+  /**
+   * A store that counts the uploads it has finished: the stream is read, any
+   * delay has passed, and the call is about to return. With slowUploadMs set,
+   * the third call to finish reading its stream waits that long first.
+   */
+  function countingStore(slowUploadMs = 0): { store: IngestStore; stored: () => number } {
+    let streamsRead = 0;
+    let finished = 0;
+    const store: IngestStore = {
+      async putBlob(stream: Readable) {
+        let size = 0;
+        for await (const chunk of stream) size += (chunk as Uint8Array).length;
+        streamsRead += 1;
+        if (slowUploadMs > 0 && streamsRead === 3) {
+          await new Promise<void>((resolve) => setTimeout(resolve, slowUploadMs));
+        }
+        finished += 1;
+        return { sha256: Buffer.alloc(32), size };
+      },
+      async deleteBlobs() {},
+    };
+    return { store, stored: () => finished };
+  }
 
-  test("take turns across every ingest in the process: a third waits for one of two", async () => {
+  // After an upload is stored, ingest reaches the read limit with no more file
+  // I/O, only promise steps, so this waits on the stored count, never on a
+  // fixed time. The reads counters and the read limit are shared by the
+  // module, so the finally leaves nothing held for the next case.
+  async function takeTurns(store: IngestStore, stored: () => number): Promise<void> {
+    expect(reads.running).toBe(0);
+    expect(reads.release).toHaveLength(0);
+    reads.started = 0;
+    reads.peak = 0;
+    reads.hold = true;
     // Two ingest services, as the queue's worker and the inbox watcher could
     // each be given; the limit is the process's, not one service's.
     const queue = createIngest({ db: refusing(), store });
@@ -161,15 +186,41 @@ describe("ingestFile's .3mf reads", () => {
       queue.ingestFile({ tmpPath: files[1] as string, originalName: "b.3mf", target: "new" }),
       inbox.ingestFile({ tmpPath: files[2] as string, originalName: "c.3mf", target: "new" }),
     ].map((p) => p.catch(() => undefined));
-    await settle();
-    expect(reads.started).toBe(2);
-    expect(reads.running).toBe(2);
-    reads.release.shift()?.();
-    await settle();
-    expect(reads.started).toBe(3);
-    expect(reads.running).toBe(2);
-    for (const release of reads.release.splice(0)) release();
-    await Promise.all(runs);
-    expect(reads.peak).toBe(INGEST_CONCURRENCY);
-  });
+    try {
+      await vi.waitFor(
+        () => {
+          expect(stored()).toBe(3);
+          expect(reads.started).toBe(2);
+        },
+        { timeout: 5_000 },
+      );
+      // One macrotask: the third is held at the limit, not still in I/O.
+      await new Promise<void>((r) => setImmediate(r));
+      expect(reads.started).toBe(2);
+      expect(reads.running).toBe(2);
+      reads.release.shift()?.();
+      await vi.waitFor(() => expect(reads.started).toBe(3), { timeout: 5_000 });
+      expect(reads.running).toBe(2);
+      for (const release of reads.release.splice(0)) release();
+      await Promise.all(runs);
+      expect(reads.peak).toBe(INGEST_CONCURRENCY);
+    } finally {
+      // A read that gets a place from now on does not hold it, so a failed
+      // check ends at that check and not on the test's time limit.
+      reads.hold = false;
+      for (const release of reads.release.splice(0)) release();
+      await Promise.all(runs);
+      reads.hold = true;
+    }
+  }
+
+  test("take turns across every ingest in the process: a third waits for one of two", async () => {
+    const { store, stored } = countingStore();
+    await takeTurns(store, stored);
+  }, 15_000);
+
+  test("take turns even when an upload is slow to store: the third still waits for one of two", async () => {
+    const { store, stored } = countingStore(100);
+    await takeTurns(store, stored);
+  }, 15_000);
 });

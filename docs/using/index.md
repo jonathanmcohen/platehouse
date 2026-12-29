@@ -28,6 +28,7 @@ The pages in this section:
 - [Activity](./activity.md): library numbers, job progress and recent events.
 - [Settings](./settings.md): the accent colour, language, My printers, API tokens, Sign out
   everywhere, model names and trash.
+- [New in 0.1.2](./new-in-0-1-2.md): what changed in 0.1.2, and what to check before you upgrade.
 - [New in 0.1.1](./new-in-0-1-1.md): what changed in 0.1.1, and what to check before you upgrade.
 - [New in 0.1.0](./new-in-0-1-0.md): the features added late in 0.1.0, the first release.
 
@@ -102,10 +103,9 @@ its plates has numbers, so a model still marked "partial" is in that last group 
 Space on it) and a toolbar appears above the grid with the number selected.
 
 - **Select all on this page** adds the cards shown (every card, in View all); when the page shows
-  none it is greyed out. **Select all
-  matching** adds every model that matches the search and filters, up to 1000; if more match, the
-  toolbar says only the first 1000 were selected. When nothing matches it is greyed out.
-  **Clear selection** empties it.
+  none it is greyed out. **Select all matching** adds every model that matches the search and
+  filters, up to 1000; if more match, the toolbar says only the first 1000 were selected. When
+  nothing matches it is greyed out. **Clear selection** empties it.
 - The selection only ever holds models the current search and filters show, and an action never
   changes a model they hide (see below). It is kept while you change page, switch to View all or
   choose another sort, so you can gather models from several pages, even past the first 1000

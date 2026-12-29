@@ -267,9 +267,11 @@ describe("trackJobs", () => {
       onIngested: pending,
       checkRenders: pending,
       backfillPreviews: pending,
+      requeueSandboxOff: pending,
       purgeSessions: pending,
       reconvertDescriptions: pending,
       reconvertPending: pending,
+      emptyTrash: pending,
       timeZone: "UTC",
       pollingIntervalSeconds: 1,
     };
@@ -292,6 +294,7 @@ describe("trackJobs", () => {
       [
         "backfillPreviews",
         "checkRenders",
+        "emptyTrash",
         "ingestFile",
         "onIngested",
         "pollOrca",
@@ -299,6 +302,7 @@ describe("trackJobs", () => {
         "purgeSessions",
         "reconvertDescriptions",
         "reconvertPending",
+        "requeueSandboxOff",
         "slicerJobs.render-scad",
         "slicerJobs.slice",
         "sweepOrphans",

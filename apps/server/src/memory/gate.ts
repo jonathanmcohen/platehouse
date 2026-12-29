@@ -220,7 +220,7 @@ export const PLATE_MESH_WAITING = 8;
 
 /**
  * The process's one memory gate (see the file comment). plate-mesh/plate-mesh.ts and
- * derived/derived.ts both use it unless a test hands them a queue of its own.
+ * derived/context.ts both use it unless a test hands them a queue of its own.
  */
 export const memoryGate: BuildQueue = createBuildQueue({
   running: PLATE_MESH_BUILDS,

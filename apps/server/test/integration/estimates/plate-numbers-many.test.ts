@@ -62,7 +62,13 @@ async function addPlate(index: number): Promise<string> {
 
 async function addEstimate(
   plateId: string,
-  opts: { source: "file" | "platehouse"; status: "ok" | "failed"; version: string | null },
+  opts: {
+    source: "file" | "platehouse";
+    status: "ok" | "failed";
+    version: string | null;
+    printerId?: string;
+    createdAt?: Date;
+  },
 ): Promise<string> {
   const id = uuidv7();
   const ok = opts.status === "ok";
@@ -72,7 +78,8 @@ async function addEstimate(
       id,
       plateId,
       source: opts.source,
-      printerId: "P1S",
+      printerId: opts.printerId ?? "P1S",
+      ...(opts.createdAt ? { createdAt: opts.createdAt } : {}),
       slicerVersion: opts.version,
       status: opts.status,
       timeSeconds: ok ? 600 : null,
@@ -117,5 +124,72 @@ describe("plateNumbersMany", () => {
     expect(many.get(withFile)?.file).toBeDefined();
     expect(many.get(failed)?.failure).toBeDefined();
     expect(many.get(empty)).toEqual({});
+  });
+
+  test("plates with several estimates each, inserted interleaved, each get their own numbers", async () => {
+    const [a, b, c] = [await addPlate(4), await addPlate(5), await addPlate(6)] as [
+      string,
+      string,
+      string,
+    ];
+    type Spec = Parameters<typeof addEstimate>[1];
+    const rows: Array<[string, Spec[]]> = [
+      [
+        a,
+        [
+          { source: "file", status: "ok", version: null },
+          { source: "platehouse", status: "ok", version: "2.2.0" },
+          { source: "platehouse", status: "failed", version: "2.3.1" },
+        ],
+      ],
+      [
+        b,
+        [
+          { source: "platehouse", status: "ok", version: "2.2.0" },
+          { source: "file", status: "ok", version: null },
+          { source: "platehouse", status: "ok", version: "2.3.1" },
+        ],
+      ],
+      [
+        c,
+        [
+          { source: "platehouse", status: "failed", version: "2.2.0" },
+          { source: "platehouse", status: "ok", version: "2.3.1" },
+          { source: "platehouse", status: "ok", version: "2.3.1", printerId: "X1C" },
+        ],
+      ],
+    ];
+    const ids = new Map<string, string[]>(rows.map(([plate]) => [plate, []]));
+    const start = Date.now();
+    // Round robin: each pass adds one estimate to every plate, a second after the last.
+    for (let round = 0; round < 3; round++) {
+      for (const [index, [plate, specs]] of rows.entries()) {
+        const spec = specs[round] as Spec;
+        const id = await addEstimate(plate, {
+          ...spec,
+          createdAt: new Date(start + (round * rows.length + index) * 1000),
+        });
+        ids.get(plate)?.push(id);
+      }
+    }
+
+    const many = await plateNumbersMany(db, CTX, [a, b, c]);
+
+    for (const id of [a, b, c]) {
+      expect(many.get(id), id).toEqual(await plateNumbers(db, CTX, id));
+    }
+    expect(many.get(a)?.failure).toBeDefined();
+    expect(many.get(b)?.file).toBeDefined();
+    expect(many.get(b)?.platehouse).toBeDefined();
+    for (const [plate] of rows) {
+      const own = ids.get(plate) ?? [];
+      const numbers = many.get(plate);
+      const exposed = [
+        numbers?.file?.estimateId,
+        numbers?.platehouse?.estimateId,
+        numbers?.failure?.estimateId,
+      ].filter((id): id is string => id !== undefined);
+      for (const id of exposed) expect(own, `${plate} shows ${id}`).toContain(id);
+    }
   });
 });

@@ -445,6 +445,61 @@ describe("the report", () => {
     const again = await s.run(["--apply"]);
     expect(again.stdout.join("\n")).toMatch(/found 3, imported 0, skipped 3, failed 0/);
   });
+
+  it("a run stopped by the token lists the files it uploaded for that model", async () => {
+    const files = ["q1", "q2", "q3", "q4"].map((id) => ({
+      id,
+      filename: `${id}.3mf`,
+      bytes: bytesOf(id, 500),
+    }));
+    const data: StubData = {
+      creators: [],
+      collections: [],
+      // A tag over the label limit, so the model's line has a left-out note.
+      models: [{ id: "s1", name: "Stopped Model", files, keywords: ["k".repeat(101)] }],
+    };
+    // The clock jumps once the model's own record has been asked for, so a 401
+    // is old enough to renew the token.
+    const jumped = () =>
+      Date.now() + (seen.some((x) => /\/models\/[^/?]+$/.test(x.url)) ? 120_000 : 0);
+    const s = setup(data, { now: jumped });
+    let asked = 0;
+    server.use(
+      http.post(`${MANYFOLD}/oauth/token`, () => {
+        asked++;
+        if (asked > 1) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          access_token: s.manyfold.accessToken,
+          expires_in: 7200,
+          scope: "read",
+        });
+      }),
+      // Only the second, third and fourth file's download answers 401. The
+      // handler leaves everything else to the stub.
+      http.get(`${MANYFOLD}/models/s1/model_files/:name`, ({ params }) =>
+        ["q2.3mf", "q3.3mf", "q4.3mf"].includes(String(params.name))
+          ? new HttpResponse(null, { status: 401 })
+          : undefined,
+      ),
+    );
+    const r = await s.run(["--apply"]);
+    expect(r.code).toBe(1);
+    expect(r.stdout.filter((l) => l.startsWith("stopped:"))).toHaveLength(1);
+    const model = r.report?.models[0];
+    expect(model?.newModel).toBe(true);
+    expect(model?.outcome).toBe("failed");
+    expect(model?.files.map((f) => f.status)).toEqual(["imported", "failed", "failed", "skipped"]);
+    expect(model?.files[0]).toMatchObject({
+      storedSize: 500,
+      sha256: sha256(bytesOf("q1", 500)),
+    });
+    expect(model?.files[2]?.reason).toContain("the Manyfold token could not be renewed");
+    expect(model?.files[3]?.reason).toBe("the run stopped before this file");
+    // The stop comes first, and the notes the model's line already had stay.
+    expect(model?.reason).toMatch(/^the Manyfold token could not be renewed/);
+    expect(model?.reason).toContain("left out");
+    expect(asked).toBe(3);
+  });
 });
 
 describe("--model", () => {

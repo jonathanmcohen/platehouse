@@ -14,16 +14,24 @@ import {
 } from "node:fs";
 import { type ClientRequest, request } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { LIMITS, slicerContract } from "@platehouse/slicer-contract";
 import { buildSliceable } from "@platehouse/threemf/test/sliceable";
 import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
+import { MOVED_STILL_REFUSED, NOT_MOVED, WORKER_REASONS } from "../src/move.js";
 import { TOO_BIG_DETAIL } from "../src/orca.js";
 import { buildProfiles, loadIndex } from "../src/profiles.js";
-import { landrunArgs, PIPE_GRACE_MS, readOutputFile, sandboxRules } from "../src/sandbox.js";
+import {
+  landrunArgs,
+  PIPE_GRACE_MS,
+  readOutputFile,
+  sandboxPaths,
+  sandboxRules,
+} from "../src/sandbox.js";
 import { MAX_RENDER_OUTPUT_BYTES } from "../src/scad.js";
 import {
   createSlicer,
+  defaultSandboxRetryTimer,
   loadConfig,
   reapOffNotice,
   retryDelayMs,
@@ -34,7 +42,9 @@ import {
 import { streamChunked } from "./support/http.js";
 import { profileTree, put, TREE_PRINTERS } from "./support/profiles.js";
 import {
+  fakeChoom,
   fakeLandrun,
+  fakeMoveWorker,
   fakeOrca,
   fakePrlimit,
   fakeStepWorker,
@@ -43,6 +53,15 @@ import {
   stubDir,
 } from "./support/stubs.js";
 import { removeTempDirs, tempDir } from "./support/tmp.js";
+
+// The slicer reads Orca's out/ through /proc/self/fd, which only Linux has.
+// On a Mac these tests slice with the path-based stand-in instead; the real
+// read is under test on Linux (orca.test.ts), where CI runs them.
+vi.mock("../src/out-folder.js", async (importOriginal) => {
+  const { HAS_PROC_FD } = await import("./support/platform.js");
+  if (HAS_PROC_FD) return importOriginal();
+  return import("./support/out-folder-standin.js");
+});
 
 // node:fs as it is, except that a test can make rmSync fail for the paths it
 // names, the way a recursive delete fails with ENOTEMPTY or EBUSY on a folder
@@ -56,6 +75,12 @@ const rmFails = vi.hoisted(() => ({
 const workSpace = vi.hoisted(() => ({
   free: null as ((path: string) => number) | null,
 }));
+// A test can make every mkdirSync under a path fail once `allowed` more have
+// passed, as making a folder fails on a full /work.
+const mkdirFails = vi.hoisted(() => ({
+  under: null as string | null,
+  allowed: 0,
+}));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const rmSync: typeof fs.rmSync = (path, options) => {
@@ -67,6 +92,18 @@ vi.mock("node:fs", async (importOriginal) => {
     }
     return fs.rmSync(path, options);
   };
+  const mkdirSync = ((path: import("node:fs").PathLike, options?: unknown) => {
+    if (mkdirFails.under !== null && String(path).startsWith(mkdirFails.under)) {
+      if (mkdirFails.allowed > 0) {
+        mkdirFails.allowed -= 1;
+      } else {
+        throw Object.assign(new Error(`ENOSPC: no space left on device, mkdir '${String(path)}'`), {
+          code: "ENOSPC",
+        });
+      }
+    }
+    return fs.mkdirSync(path, options as never);
+  }) as typeof fs.mkdirSync;
   const statfsSync = ((path: import("node:fs").PathLike, options?: unknown) => {
     const real = fs.statfsSync(path, options as never);
     if (workSpace.free === null) return real;
@@ -74,7 +111,8 @@ vi.mock("node:fs", async (importOriginal) => {
   }) as typeof fs.statfsSync;
   return {
     ...fs,
-    default: { ...fs, rmSync, statfsSync },
+    default: { ...fs, mkdirSync, rmSync, statfsSync },
+    mkdirSync,
     rmSync,
     statfsSync,
   };
@@ -89,6 +127,8 @@ afterEach(async () => {
   rmFails.under = null;
   rmFails.calls = [];
   workSpace.free = null;
+  mkdirFails.under = null;
+  mkdirFails.allowed = 0;
   while (running.length) await running.pop()?.close();
   // Every folder setup(), stubDir() and profileTree() made for the test.
   removeTempDirs();
@@ -107,6 +147,7 @@ function setup(
   const workDir = tempDir("slicer-work-");
   const fake = fakeOrca(stubs, orca);
   const prlimit = fakePrlimit(stubs);
+  const choom = fakeChoom(stubs);
   const sandboxProbe = join(stubs, "sandbox-probe.stl");
   writeFileSync(sandboxProbe, "solid probe\nendsolid probe\n");
   const config: SlicerConfig = {
@@ -121,9 +162,11 @@ function setup(
     nodeDir: dirname(dirname(process.execPath)),
     appDir: "/opt/platehouse/app",
     landrunBin: fakeLandrun(stubs, { kind: "ok", content: "solid x" }).bin,
+    choomBin: choom.bin,
     prlimitBin: prlimit.bin,
     sandboxProbe,
     stepWorker: fakeStepWorker(stubs, { kind: "ok", content: "glTF" }),
+    moveWorker: fakeMoveWorker(stubs, { kind: "moved" }),
     slicePlateSeconds: 120,
     sliceTimeoutSeconds: 30,
     scadTimeoutSeconds: 30,
@@ -135,9 +178,12 @@ function setup(
     workMinFreeBytes: 1024 * 1024,
     allowUnsandboxed: false,
     limits: LIMITS,
+    // The test machine's own kernel says nothing about the sandbox: a kernel
+    // below 6.12 makes every old-kernel test read too_old.
+    kernelInfo: () => ({ release: "6.11.0", lsm: null }),
     ...over,
   };
-  return { config, stubs, fake, workDir, prlimit };
+  return { config, stubs, fake, workDir, prlimit, choom };
 }
 
 /**
@@ -170,13 +216,24 @@ async function postSlice(
   body: Buffer | string,
   printer = P1S,
   plate: string | number = 1,
+  move = false,
 ) {
-  return fetch(sliceUrl(base, printer, plate), {
+  return fetch(`${sliceUrl(base, printer, plate)}${move ? "&move=1" : ""}`, {
     method: "POST",
     headers: { "content-type": "application/octet-stream" },
     body,
   });
 }
+
+/** Captures what the slicer writes to stdout, one chunk per entry, until restore(). */
+const logged = () => {
+  const written: string[] = [];
+  const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    written.push(String(chunk));
+    return true;
+  });
+  return { lines: written, restore: () => spy.mockRestore() };
+};
 
 const sliceable = () => buildSliceable({ plates: 2, filaments: 2 });
 
@@ -197,6 +254,18 @@ async function waitForFile(file: string): Promise<void> {
       return false;
     }
   });
+}
+
+/** How many lines `file` has; 0 while it is missing or empty. */
+function lineCount(file: string): number {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8").trim();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw err;
+  }
+  return text === "" ? 0 : text.split("\n").length;
 }
 
 function alive(pid: number): boolean {
@@ -239,6 +308,8 @@ describe("configuration", () => {
     expect(c.port).toBe(8080);
     expect(c.workDir).toBe("/work");
     expect(c.orcaVersion).toBe("2.5.0");
+    expect(basename(c.moveWorker)).toBe("move.js");
+    expect(dirname(c.moveWorker)).toBe(dirname(c.stepWorker));
     expect(
       loadConfig({ ...VERSIONS, SLICE_PLATE_SECONDS: "200" }, "/opt/node/bin/node")
         .sliceTimeoutSeconds,
@@ -273,12 +344,12 @@ describe("configuration", () => {
 // and the server says so once at start-up.
 describe("the clean-up of processes left behind", () => {
   test("its start-up notice says it is off when the server does not run under tini", () => {
-    expect(reapOffNotice({ reapOrphans: false })).toMatch(/processes left behind.*off.*tini/i);
+    expect(reapOffNotice({ reapLeftBehind: false })).toMatch(/processes left behind.*off.*tini/i);
     expect(reapOffNotice({})).toMatch(/off/);
   });
 
   test("there is no start-up notice when it is on", () => {
-    expect(reapOffNotice({ reapOrphans: true })).toBeNull();
+    expect(reapOffNotice({ reapLeftBehind: true })).toBeNull();
   });
 });
 
@@ -292,9 +363,16 @@ describe("health and profiles", () => {
       orca: "2.5.0",
       openscad: "2026.11-RC0",
       busy: false,
+      canMove: true,
       sandbox: { state: "on", reason: null, detail: null, allowUnsandboxed: false },
       timeouts: { sliceSeconds: 30, scadSeconds: 30, stepSeconds: 30, uploadSeconds: 600 },
     });
+  });
+
+  test("health says the slicer can move a plate, whatever the sandbox's state", async () => {
+    const base = await start(setup().config);
+    const health = slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
+    expect(health.canMove).toBe(true);
   });
 
   test("profiles lists every BBL nozzle machine and nothing else", async () => {
@@ -680,8 +758,331 @@ describe("a plate whose objects sit off the bed", () => {
   });
 });
 
+describe("moving a plate onto the bed", () => {
+  const MIB = 1024 * 1024;
+  const REFUSED: OrcaMode = { kind: "offBedUnlessMoved", moved: "ok" };
+  const runsOf = (s: ReturnType<typeof setup>) =>
+    readFileSync(s.fake.runsLog, "utf8").trimEnd().split("\n");
+  const logOf = (stubs: string) => join(stubs, "move.log");
+  /** The set-up with a worker that logs its arguments to move.log in the stubs folder. */
+  const withWorker = (
+    mode: { kind: "moved" } | { kind: "notMoved"; why: string } = { kind: "moved" },
+    orca: OrcaMode = REFUSED,
+    over: Partial<SlicerConfig> = {},
+  ) => {
+    const s = setup({}, orca);
+    const log = logOf(s.stubs);
+    s.config.moveWorker = fakeMoveWorker(s.stubs, { ...mode, log });
+    Object.assign(s.config, over);
+    return { ...s, workerLog: log };
+  };
+  const post = async (base: string, printer = P1S, body: Buffer = sliceable(), move = true) =>
+    slicerContract.sliceResult.parse(await (await postSlice(base, body, printer, 1, move)).json());
+  const failure = (body: Awaited<ReturnType<typeof post>>) => {
+    if (body.status !== "failed") throw new Error("expected a failure");
+    return body;
+  };
+  const absent = (file: string) => expect(() => readFileSync(file)).toThrow();
+
+  test("moves the plate and answers ok with moved: true", async () => {
+    const s = withWorker({ kind: "moved" });
+    const base = await start(s.config);
+    const body = await post(base, A1);
+    expect(body).toMatchObject({ status: "ok", moved: true });
+    const runs = runsOf(s);
+    expect(runs).toHaveLength(2);
+    const second = (runs[1] ?? "").split(" ");
+    const box = dirname(second.at(-1) ?? "");
+    expect(basename(box)).toBe("orca");
+    expect(dirname(second[second.indexOf("--outputdir") + 1] ?? "")).toBe(box);
+    expect(second.at(-1)).toBe(join(box, "input-moved.3mf"));
+    expect(second[second.indexOf("--outputdir") + 1]).toBe(join(box, "out-moved"));
+    const worker = JSON.parse(readFileSync(s.workerLog, "utf8").trim());
+    expect(worker[0]).toBe(join(dirname(box), "move-input.3mf"));
+    expect(worker[2]).toBe("1");
+    expect(JSON.parse(worker[3])).toEqual({
+      rect: { minX: 0, minY: 0, maxX: 180, maxY: 180 },
+      exclude: null,
+    });
+  });
+
+  test.each(WORKER_REASONS)(
+    "a worker that does not move (%s) is bed_too_small after one run",
+    async (why) => {
+      const s = withWorker({ kind: "notMoved", why });
+      const base = await start(s.config);
+      const body = failure(await post(base));
+      expect(body).toMatchObject({ status: "failed", code: -50, reason: "bed_too_small" });
+      expect(body.detail).toBe(`${TOO_BIG_DETAIL} ${NOT_MOVED[why]} Nothing to slice on the bed.`);
+      expect(runsOf(s)).toHaveLength(1);
+    },
+  );
+
+  test("without move=1 nothing changes", async () => {
+    const s = withWorker({ kind: "moved" });
+    const base = await start(s.config);
+    const body = failure(await post(base, P1S, sliceable(), false));
+    expect(body).toMatchObject({ code: -50, reason: "bed_too_small" });
+    expect(body.detail).toBe(`${TOO_BIG_DETAIL} Nothing to slice on the bed.`);
+    expect(runsOf(s)).toHaveLength(1);
+    absent(s.workerLog);
+  });
+
+  test("unsandboxed, nothing moves", async () => {
+    const s = withWorker({ kind: "moved" });
+    s.config.allowUnsandboxed = true;
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { abi: 5 });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    const body = failure(await post(base));
+    expect(body.reason).toBe("bed_too_small");
+    expect(body.detail).toBe(
+      `${TOO_BIG_DETAIL} ${NOT_MOVED.sandbox_off} Nothing to slice on the bed.`,
+    );
+    expect(runsOf(s)).toHaveLength(1);
+    absent(s.workerLog);
+  });
+
+  test("a bed that is not a rectangle is not moved, and no worker starts", async () => {
+    const tree = profileTree();
+    put(tree, "BBL/machine/Bambu Lab A1 0.4 nozzle.json", {
+      type: "machine",
+      name: "Bambu Lab A1 0.4 nozzle",
+      inherits: "fdm_bbl_3dp_001_common",
+      from: "system",
+      instantiation: "true",
+      printer_model: "Bambu Lab A1",
+      nozzle_diameter: ["0.4"],
+      printable_area: ["0x0", "180x0", "180x90", "90x180", "0x180"],
+      default_print_profile: "0.20mm Standard @BBL A1",
+    });
+    const s = setup({}, REFUSED, tree);
+    const log = logOf(s.stubs);
+    s.config.moveWorker = fakeMoveWorker(s.stubs, { kind: "moved", log });
+    const base = await start(s.config);
+    const body = failure(await post(base, A1));
+    expect(body.detail).toBe(
+      `${TOO_BIG_DETAIL} ${NOT_MOVED.bed_shape} Nothing to slice on the bed.`,
+    );
+    expect(runsOf(s)).toHaveLength(1);
+    absent(log);
+  });
+
+  test("too little room in /work is not moved, and no worker starts", async () => {
+    const body = sliceable();
+    const s = withWorker({ kind: "moved" });
+    const base = await start(s.config);
+    workSpace.free = () => body.length + 128 * MIB - 1;
+    const refused = failure(await post(base, P1S, body));
+    expect(refused.detail).toBe(
+      `${TOO_BIG_DETAIL} ${NOT_MOVED.no_space} Nothing to slice on the bed.`,
+    );
+    expect(runsOf(s)).toHaveLength(1);
+    absent(s.workerLog);
+    workSpace.free = () => body.length + 128 * MIB;
+    expect(await post(base, P1S, body)).toMatchObject({ status: "ok", moved: true });
+  });
+
+  test.each([
+    [
+      "a link",
+      (s: ReturnType<typeof setup>) => ({ kind: "copyLink", target: s.fake.bin }) as const,
+    ],
+    ["a FIFO", () => ({ kind: "copyFifo" }) as const],
+    ["a folder", () => ({ kind: "copyFolder" }) as const],
+    ["missing", () => ({ kind: "noCopy" }) as const],
+  ])("the worker's copy as %s is not moved, and no second run starts", async (_name, mode) => {
+    const s = setup({}, REFUSED);
+    s.config.moveWorker = fakeMoveWorker(s.stubs, mode(s));
+    const base = await start(s.config);
+    const body = failure(await post(base));
+    expect(body.detail).toBe(`${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`);
+    expect(runsOf(s)).toHaveLength(1);
+  });
+
+  test.each([
+    ["a link", { kind: "resultLink", target: "/etc/hostname" }],
+    ["over 64 KiB", { kind: "bigResult" }],
+    ["malformed", { kind: "badResult" }],
+    ["a crash", { kind: "crash" }],
+  ] as const)("a result.json that is %s is not moved", async (_name, mode) => {
+    const s = setup({}, REFUSED);
+    s.config.moveWorker = fakeMoveWorker(s.stubs, mode);
+    const lines = logged();
+    let body: ReturnType<typeof failure>;
+    try {
+      const base = await start(s.config);
+      body = failure(await post(base));
+    } finally {
+      lines.restore();
+    }
+    expect(body.detail).toBe(`${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`);
+    expect(runsOf(s)).toHaveLength(1);
+    if (mode.kind === "crash") {
+      // The worker's own words go to the log only, never to the caller.
+      expect(body.detail).not.toContain("boom");
+      expect(lines.lines.join("")).toContain("boom");
+    }
+  });
+
+  test("the deadline is shared", async () => {
+    const s = withWorker(
+      { kind: "moved" },
+      { kind: "offBedUnlessMoved", moved: "ok", delaySeconds: 2 },
+    );
+    s.config.sliceTimeoutSeconds = 30;
+    const base = await start(s.config);
+    expect(await post(base)).toMatchObject({ status: "ok", moved: true });
+    const cpu = readFileSync(s.prlimit.argsLog, "utf8")
+      .split("\n")
+      .find((a) => a.startsWith("--cpu="));
+    const seconds = Number(cpu?.slice("--cpu=".length));
+    // ceil(28) * 4 + 60 is 172 once the first run has taken two seconds.
+    expect(seconds).toBeLessThanOrEqual(172);
+    expect(seconds).toBeGreaterThanOrEqual(160);
+  });
+
+  test("a moved slice that runs past the deadline is a timeout", async () => {
+    const s = withWorker(
+      { kind: "moved" },
+      { kind: "offBedUnlessMoved", moved: "sleep", delaySeconds: 1 },
+    );
+    s.config.sliceTimeoutSeconds = 3;
+    const base = await start(s.config);
+    const started = Date.now();
+    const body = failure(await post(base));
+    expect(body.reason).toBe("timeout");
+    expect(body.detail).toBe("Slicing took longer than 3 s and was stopped.");
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  test("a worker that runs past the deadline is a timeout, and no second run starts", async () => {
+    const s = setup({}, REFUSED);
+    const pidFile = join(s.stubs, "worker.pid");
+    s.config.moveWorker = fakeMoveWorker(s.stubs, { kind: "sleep", pidFile });
+    s.config.sliceTimeoutSeconds = 2;
+    const base = await start(s.config);
+    const body = failure(await post(base));
+    expect(body.reason).toBe("timeout");
+    expect(body.detail).toBe("Slicing took longer than 2 s and was stopped.");
+    expect(runsOf(s)).toHaveLength(1);
+    await waitFor(() => !alive(Number(readFileSync(pidFile, "utf8"))));
+  });
+
+  test("a clean -50 on the moved copy is bed_too_small, still refused", async () => {
+    const s = withWorker({ kind: "moved" }, { kind: "offBedUnlessMoved", moved: "offBed" });
+    const base = await start(s.config);
+    const body = failure(await post(base));
+    expect(body).toMatchObject({ code: -50, reason: "bed_too_small" });
+    expect(body.detail).toBe(
+      `${TOO_BIG_DETAIL} ${MOVED_STILL_REFUSED} Nothing to slice on the bed.`,
+    );
+    expect(runsOf(s)).toHaveLength(2);
+  });
+
+  test("a -52 on the moved copy is bed_too_small with Orca's detail", async () => {
+    const s = withWorker({ kind: "moved" }, { kind: "offBedUnlessMoved", moved: "partlyOff" });
+    const base = await start(s.config);
+    const body = await post(base);
+    expect(body).toMatchObject({ status: "failed", code: -52, reason: "bed_too_small" });
+    expect(body).not.toHaveProperty("moved");
+    expect(failure(body).detail).toMatch(new RegExp(`^${MOVED_STILL_REFUSED} `));
+    expect(failure(body).detail).toContain("partly off");
+  });
+
+  test("a client that leaves during the first run starts no worker", async () => {
+    const s = withWorker(
+      { kind: "moved" },
+      { kind: "offBedUnlessMoved", moved: "ok", delaySeconds: 1 },
+    );
+    const base = await start(s.config);
+    const controller = new AbortController();
+    const gone = fetch(`${sliceUrl(base, P1S, 1)}&move=1`, {
+      method: "POST",
+      body: sliceable(),
+      signal: controller.signal,
+    }).catch(() => null);
+    setTimeout(() => controller.abort(), 300);
+    await gone;
+    await new Promise((r) => setTimeout(r, 2500));
+    absent(s.workerLog);
+    expect((await postSlice(base, sliceable())).status).toBe(200);
+  }, 15_000);
+
+  test("the log says whether the plate moved", async () => {
+    const lines = logged();
+    try {
+      const s = withWorker({ kind: "moved" });
+      const base = await start(s.config);
+      await post(base, A1);
+      const n = withWorker({ kind: "notMoved", why: "too_wide" });
+      const base2 = await start(n.config);
+      await post(base2, A1);
+    } finally {
+      lines.restore();
+    }
+    const text = lines.lines.join("");
+    expect(text).toContain(`move plate 1 on ${A1}: moved by -130.0, -130.0 mm`);
+    expect(text).toContain(`move plate 1 on ${A1}: not moved (too_wide)`);
+  });
+
+  describe("the input the sandboxed Orca may have changed", () => {
+    test.each([
+      ["a link", "symlink"],
+      ["hard-linked", "hardlink"],
+      ["a folder", "folder"],
+    ] as const)("an input that is %s is not moved, and no worker starts", async (_name, tamper) => {
+      const s = withWorker({ kind: "moved" }, { kind: "offBedUnlessMoved", moved: "ok", tamper });
+      const base = await start(s.config);
+      const body = failure(await post(base));
+      expect(body.detail).toBe(
+        `${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`,
+      );
+      expect(runsOf(s)).toHaveLength(1);
+      absent(s.workerLog);
+    });
+
+    test("an out-moved that Orca left behind is not moved, and answers bed_too_small, not a 500", async () => {
+      const s = withWorker(
+        { kind: "moved" },
+        { kind: "offBedUnlessMoved", moved: "ok", tamper: "outMoved" },
+      );
+      const base = await start(s.config);
+      const res = await postSlice(base, sliceable(), P1S, 1, true);
+      expect(res.status).toBe(200);
+      const body = failure(slicerContract.sliceResult.parse(await res.json()));
+      expect(body.detail).toBe(
+        `${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`,
+      );
+      expect(runsOf(s)).toHaveLength(1);
+    });
+
+    test("an input too large for the worker's limit is not moved, and the throw is logged", async () => {
+      const s = withWorker(
+        { kind: "moved" },
+        { kind: "offBedUnlessMoved", moved: "ok", tamper: "huge" },
+      );
+      const lines = logged();
+      let body: ReturnType<typeof failure>;
+      try {
+        const base = await start(s.config);
+        workSpace.free = () => 1e12;
+        body = failure(await post(base));
+      } finally {
+        lines.restore();
+      }
+      expect(body.detail).toBe(
+        `${TOO_BIG_DETAIL} ${NOT_MOVED.failed} Nothing to slice on the bed.`,
+      );
+      expect(lines.lines.join("")).toContain("the move worker needs a file-size limit");
+      expect(runsOf(s)).toHaveLength(1);
+      absent(s.workerLog);
+    });
+  });
+});
+
 describe("sandbox self-test", () => {
   const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").length;
+  const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const render = (base: string, kind = "stl") =>
     fetch(`${base}/v1/scad/${kind}`, { method: "POST", body: "cube(10);" });
   const sandboxOfHealth = async (base: string) =>
@@ -705,25 +1106,142 @@ describe("sandbox self-test", () => {
       const res = await render(base);
       expect(res.status).toBe(200);
     }
-    // one self-test at start-up, then the two renders
-    expect(lines(lr.runsLog)).toBe(3);
+    // the self-test's four cases at start-up, then the two renders
+    expect(lines(lr.runsLog)).toBe(6);
     expect(readdirSync(s.workDir)).toEqual([]);
   });
 
-  test("when the sandbox lets OpenSCAD read outside its folder, every render is 503 check_failed", async () => {
+  test("a passed self-test logs the refusal of each of its four reads, the sibling folder's included", async () => {
     const s = setup();
-    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "read" });
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" });
+    const log = logged();
+    try {
+      await start({ ...s.config, landrunBin: lr.bin });
+    } finally {
+      log.restore();
+    }
+    const line = log.lines.find((l) => l.includes("sandbox self-test:")) ?? "";
+    const probe = escapeRe(s.config.sandboxProbe);
+    const sibling = `${escapeRe(s.workDir)}/[0-9a-f-]{36}/sandbox-probe\\.stl`;
+    expect(line).toMatch(
+      new RegExp(
+        [
+          "sandbox self-test: ok: Landlock ABI \\d+( or newer)?; landrun blocked every read outside the job folder: ",
+          `import\\(\\) of ${probe}: WARNING: Can't open import file '${probe}', import\\(\\) at line 2; `,
+          `import\\(\\) of (?<sibling>${sibling}): WARNING: Can't open import file '\\k<sibling>', import\\(\\) at line 2; `,
+          "include of /proc/self/environ: WARNING: Can't open include file '/proc/self/environ'\\.; ",
+          "surface\\(\\) of /proc/self/environ: WARNING: The file '/proc/self/environ' couldn't be opened\\.",
+        ].join(""),
+      ),
+    );
+    // the sibling folder is gone with the check's own
+    expect(readdirSync(s.workDir)).toEqual([]);
+    // and the self-test deleted it itself: the sweep, which logs, found nothing
+    expect(log.lines.filter((l) => l.includes("removed leftover job folder"))).toEqual([]);
+  });
+
+  test.each([
+    { mode: "read", path: "the probe", runs: 1 },
+    { mode: "read-sibling", path: "the sibling copy", runs: 2 },
+    { mode: "read-surface", path: "/proc/self/environ", runs: 4 },
+  ] as const)(
+    "when the sandbox lets OpenSCAD read $path ($mode), every render is 503 check_failed",
+    async ({ mode, runs }) => {
+      const s = setup();
+      const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: mode });
+      const base = await start({ ...s.config, landrunBin: lr.bin });
+      const state = await sandboxOfHealth(base);
+      expect(state).toMatchObject({ state: "off", reason: "check_failed" });
+      const path = {
+        read: escapeRe(s.config.sandboxProbe),
+        "read-sibling": `${escapeRe(s.workDir)}/[0-9a-f-]{36}/sandbox-probe\\.stl`,
+        "read-surface": "/proc/self/environ",
+      }[mode];
+      expect(state.detail).toMatch(
+        new RegExp(`^OpenSCAD read ${path} from outside its job folder under landrun$`),
+      );
+      for (const kind of ["stl", "png"]) {
+        const body = await refusal(await render(base, kind));
+        expect(body).toEqual({
+          error: "sandbox_off",
+          reason: "check_failed",
+          detail: state.detail,
+        });
+      }
+      // the self-test stopped at the read that worked, and no render ran
+      expect(lines(lr.runsLog)).toBe(runs);
+      expect(() => readFileSync(lr.argsLog)).toThrow();
+      expect(readdirSync(s.workDir)).toEqual([]);
+    },
+  );
+
+  // copyFileSync copies the probe's mode. A probe the slicer user can read
+  // only as "other" (owner bits 0) would give a sibling copy it cannot read,
+  // and the sibling case would pass without Landlock. The copy is made 0644.
+  test("the self-test's sibling copy is readable by its owner whatever the probe's mode", async () => {
+    const s = setup();
+    chmodSync(s.config.sandboxProbe, 0o444);
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" });
+    await start({ ...s.config, landrunBin: lr.bin });
+    const seen = readFileSync(lr.siblingLog, "utf8").trim().split("\n");
+    expect(seen, "the sibling read ran once, with the copy's mode").toEqual(["644"]);
+  });
+
+  test("OpenSCAD's colour codes and direction overrides never reach the log line of a passed self-test", async () => {
+    const s = setup();
+    const lr = fakeLandrun(
+      s.stubs,
+      { kind: "ok", content: "solid ok" },
+      { probe: "blocked-noisy" },
+    );
+    const log = logged();
+    try {
+      await start({ ...s.config, landrunBin: lr.bin });
+    } finally {
+      log.restore();
+    }
+    const line = log.lines.find((l) => l.includes("sandbox self-test:")) ?? "";
+    expect(line).toContain("sandbox self-test: ok: ");
+    expect(line).toContain("landrun blocked every read outside the job folder: ");
+    expect(line).not.toContain("\x1b");
+    expect(line).not.toContain("\u202e");
+    expect(line.trimEnd()).not.toContain("\n");
+  });
+
+  test.each([
+    { mode: "blocked-elsewhere", named: (p: string) => `${p}.orig` },
+    { mode: "blocked-within", named: (p: string) => `/elsewhere${p}` },
+  ] as const)(
+    "a refusal that names another path ($mode) proves nothing: inconclusive, check_failed, on one clean line",
+    async ({ mode, named }) => {
+      const s = setup();
+      const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: mode });
+      const base = await start({ ...s.config, landrunBin: lr.bin });
+      const state = await sandboxOfHealth(base);
+      expect(state).toMatchObject({ state: "off", reason: "check_failed" });
+      const probe = s.config.sandboxProbe;
+      expect(state.detail).toBe(
+        `the check was inconclusive: OpenSCAD did not report that it could not open ${probe} ([33mWARNING: Can't open import file '${named(probe)}', import() at line 2[0m /  noise)`,
+      );
+      // the first case failed, so the self-test stopped there
+      expect(lines(lr.runsLog)).toBe(1);
+      expect(readdirSync(s.workDir)).toEqual([]);
+    },
+  );
+
+  test("a readable /proc/self/environ fails the include as a parse error: inconclusive, check_failed", async () => {
+    const s = setup();
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "read-include" });
     const base = await start({ ...s.config, landrunBin: lr.bin });
     const state = await sandboxOfHealth(base);
     expect(state).toMatchObject({ state: "off", reason: "check_failed" });
-    expect(state.detail).toMatch(/read .* from outside its job folder/);
-    for (const kind of ["stl", "png"]) {
-      const body = await refusal(await render(base, kind));
-      expect(body).toEqual({ error: "sandbox_off", reason: "check_failed", detail: state.detail });
-    }
-    // the one self-test ran and no render did
-    expect(lines(lr.runsLog)).toBe(1);
-    expect(() => readFileSync(lr.argsLog)).toThrow();
+    expect(state.detail).toContain(
+      "the check was inconclusive: OpenSCAD did not report that it could not open /proc/self/environ (",
+    );
+    expect(state.detail).toContain(
+      'ERROR: Parser error in file "/proc/self/environ", line 1: syntax error',
+    );
+    expect(lines(lr.runsLog)).toBe(3);
     expect(readdirSync(s.workDir)).toEqual([]);
   });
 
@@ -765,7 +1283,10 @@ describe("sandbox self-test", () => {
     });
     const body = await refusal(await render(base));
     expect(body.reason).toBe("check_failed");
-    expect(body.detail).toMatch(/probe .* is missing/);
+    expect(body.detail).toBe(
+      `the sandbox probe ${join(s.stubs, "no-such-probe.stl")} is missing, so the sandbox cannot be checked`,
+    );
+    expect(readdirSync(s.workDir)).toEqual([]);
   });
 
   // A probe the slicer user cannot read makes OpenSCAD print "Can't open
@@ -798,6 +1319,23 @@ describe("sandbox self-test", () => {
     expect(state.detail).toMatch(/could not start/);
   });
 
+  test("a sibling folder that cannot be made fails the check as check_failed, frees the lock and leaves no folder", async () => {
+    const s = setup();
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" });
+    // the check's own folder is made; the sibling folder is not
+    mkdirFails.under = s.workDir;
+    mkdirFails.allowed = 1;
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    const health = slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
+    expect(health.busy).toBe(false);
+    expect(health.sandbox).toMatchObject({ state: "off", reason: "check_failed" });
+    expect(health.sandbox.detail).toMatch(/^the self-test could not start: ENOSPC/);
+    // nothing ran, and the check's own folder is gone
+    expect(() => readFileSync(lr.abiLog)).toThrow();
+    expect(() => readFileSync(lr.runsLog)).toThrow();
+    expect(readdirSync(s.workDir)).toEqual([]);
+  });
+
   test("SANDBOX_PROBE defaults to the file the image ships", () => {
     const c = loadConfig(
       { ORCA_VERSION: "2.5.0", OPENSCAD_VERSION: "2026.11-RC0" },
@@ -813,6 +1351,26 @@ describe("start-up sandbox check: the lock and the retries", () => {
   const lines = (file: string) => readFileSync(file, "utf8").trim().split("\n").length;
   const healthOf = async (base: string) =>
     slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
+  // A retry timer that runs nothing by itself: each retry waits in `due` until
+  // the test calls its run().
+  function heldRetries(): {
+    timer: NonNullable<SlicerConfig["sandboxRetryTimer"]>;
+    due: Array<{ delayMs: number; run: () => void; cancelled: boolean }>;
+  } {
+    const due: Array<{ delayMs: number; run: () => void; cancelled: boolean }> = [];
+    return {
+      due,
+      timer: (run, delayMs) => {
+        const entry = { delayMs, run, cancelled: false };
+        due.push(entry);
+        return {
+          cancel() {
+            entry.cancelled = true;
+          },
+        };
+      },
+    };
+  }
   const routes = (base: string) => [
     () => postSlice(base, sliceable()),
     () => fetch(`${base}/v1/step/glb`, { method: "POST", body: "ISO-10303-21;" }),
@@ -865,7 +1423,8 @@ describe("start-up sandbox check: the lock and the retries", () => {
     expect(health.sandbox.state).toBe("on");
     expect((await postSlice(base, sliceable())).status).toBe(200);
     expect(lines(lr.abiLog)).toBe(1);
-    expect(lines(lr.runsLog)).toBe(1);
+    // the self-test's four cases, and nothing more
+    expect(lines(lr.runsLog)).toBe(4);
   });
 
   test("an old kernel is final: every heavy route is 503 old_kernel without running a program, and no second check runs", async () => {
@@ -908,19 +1467,32 @@ describe("start-up sandbox check: the lock and the retries", () => {
   });
 
   test("a check_failed is tried again after the back-off, until a check passes", async () => {
-    const s = setup({ sandboxRetry: { initialMs: 50, maxMs: 100, busyMs: 10 } });
-    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "other" });
+    const retries = heldRetries();
+    const s = setup({
+      sandboxRetry: { initialMs: 50, maxMs: 100, busyMs: 10 },
+      sandboxRetryTimer: retries.timer,
+    });
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "read" });
     const base = await start({ ...s.config, landrunBin: lr.bin });
     expect((await healthOf(base)).sandbox.reason).toBe("check_failed");
+    // the first probe case reads, so the check stops after its first run
     expect(lines(lr.runsLog)).toBe(1);
-    // retries at 50 ms, then 100 ms, then every 100 ms: three more checks
-    await waitFor(() => lines(lr.runsLog) >= 4);
+    expect(retries.due.map((d) => d.delayMs)).toEqual([50]);
+    retries.due.at(-1)?.run();
+    await waitFor(() => retries.due.length === 2);
+    expect(lines(lr.runsLog)).toBe(2);
+    retries.due.at(-1)?.run();
+    await waitFor(() => retries.due.length === 3);
+    expect(lines(lr.runsLog)).toBe(3);
+    // the wait doubles, then stays at maxMs
+    expect(retries.due.map((d) => d.delayMs)).toEqual([50, 100, 100]);
     lr.setProbe("blocked");
+    retries.due.at(-1)?.run();
     await waitFor(async () => (await healthOf(base)).sandbox.state === "on");
-    const runs = lines(lr.runsLog);
-    // a pass is final: no more checks
-    await new Promise((r) => setTimeout(r, 250));
-    expect(lines(lr.runsLog)).toBe(runs);
+    // three failed one-run checks, then the passing check's four cases
+    expect(lines(lr.runsLog)).toBe(7);
+    // a pass is final: it scheduled no retry
+    expect(retries.due).toHaveLength(3);
   });
 
   test("the retry delays are 60 s, doubling up to 900 s, and a busy lock is tried again after 5 s", () => {
@@ -931,38 +1503,95 @@ describe("start-up sandbox check: the lock and the retries", () => {
   });
 
   test("a retry that falls due while a job holds the lock waits for it, then runs", async () => {
+    const retries = heldRetries();
     const s = setup(
       {
-        sliceTimeoutSeconds: 2,
         allowUnsandboxed: true,
         sandboxRetry: { initialMs: 800, maxMs: 800, busyMs: 20 },
+        sandboxRetryTimer: retries.timer,
       },
       { kind: "sleep" },
     );
     const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "other" });
     const base = await start({ ...s.config, landrunBin: lr.bin });
     expect(lines(lr.runsLog)).toBe(1);
-    // an unsandboxed slice takes the lock and holds it to its 1 s cap
+    expect(retries.due.map((d) => d.delayMs)).toEqual([800]);
+    // an unsandboxed slice takes the lock and holds it until the test ends its Orca
     const slice = postSlice(base, sliceable());
     await waitForFile(s.fake.pids);
     lr.setProbe("blocked");
-    await new Promise((r) => setTimeout(r, 1200));
-    // the retry fell due meanwhile, and did not run
+    // the retry falls due while the slice holds the lock, and does not run
+    retries.due[0]?.run();
+    expect(retries.due.map((d) => d.delayMs)).toEqual([800, 20]);
     expect(lines(lr.runsLog)).toBe(1);
     expect((await healthOf(base)).sandbox.state).toBe("off");
+    const pids = readFileSync(s.fake.pids, "utf8").trim().split(" ").map(Number);
+    // a torn read would give 0, and process.kill(0) signals the test runner's own group
+    if (pids.length !== 2 || !pids.every((pid) => Number.isInteger(pid) && pid > 1)) {
+      throw new Error(`pids.txt did not hold two process ids: ${JSON.stringify(pids)}`);
+    }
+    for (const pid of pids) process.kill(pid, "SIGKILL");
     expect((await slice).status).toBe(200);
+    // the lock is freed after the answer is sent
+    await waitFor(async () => !(await healthOf(base)).busy);
+    retries.due[1]?.run();
     await waitFor(async () => (await healthOf(base)).sandbox.state === "on");
-    expect(lines(lr.runsLog)).toBe(2);
+    // the failed check's one run, then the passing check's four cases
+    expect(lines(lr.runsLog)).toBe(5);
+    // a pass schedules nothing
+    expect(retries.due).toHaveLength(2);
   }, 15_000);
 
+  test("the default retry timer is unref'd, runs once after its delay, and cancel() stops it", async () => {
+    let ran = 0;
+    const spy = vi.spyOn(globalThis, "setTimeout");
+    let handle: NodeJS.Timeout;
+    try {
+      const before = spy.mock.results.length;
+      defaultSandboxRetryTimer(() => {
+        ran += 1;
+      }, 20);
+      handle = spy.mock.results[before]?.value as NodeJS.Timeout;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(handle.hasRef()).toBe(false);
+    await waitFor(() => ran === 1);
+    defaultSandboxRetryTimer(() => {
+      ran += 1;
+    }, 20).cancel();
+    // A later timer that is not cancelled: Node runs timers in the order they come due,
+    // so if the cancelled one were going to run, it would have run before this one.
+    let ranWhenLaterFired: number | undefined;
+    defaultSandboxRetryTimer(() => {
+      ran += 1;
+      ranWhenLaterFired = ran;
+    }, 40);
+    await waitFor(() => ranWhenLaterFired !== undefined);
+    // the first fired once, the cancelled one never, and the later one once
+    expect(ranWhenLaterFired).toBe(2);
+  });
+
   test("close() cancels a pending retry", async () => {
-    const s = setup({ sandboxRetry: { initialMs: 60, maxMs: 60, busyMs: 20 } });
+    const retries = heldRetries();
+    const s = setup({
+      sandboxRetry: { initialMs: 60, maxMs: 60, busyMs: 20 },
+      sandboxRetryTimer: retries.timer,
+    });
     const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "other" });
     await start({ ...s.config, landrunBin: lr.bin });
     expect(lines(lr.runsLog)).toBe(1);
+    expect(retries.due.map((d) => d.delayMs)).toEqual([60]);
     await running.pop()?.close();
-    await new Promise((r) => setTimeout(r, 300));
+    expect(retries.due[0]?.cancelled).toBe(true);
+    // a timer that fired while close() ran still starts no check
+    retries.due[0]?.run();
+    // The proof that no check started: a check makes its job folder synchronously,
+    // before any await, so an empty work folder means none began. The runs count
+    // and the retries length below are extra guards.
+    expect(readdirSync(s.workDir)).toEqual([]);
     expect(lines(lr.runsLog)).toBe(1);
+    expect(retries.due).toHaveLength(1);
   });
 
   test("close() while the check runs stops it, leaves no folder and starts no retry", async () => {
@@ -978,6 +1607,22 @@ describe("start-up sandbox check: the lock and the retries", () => {
     expect(lines(lr.runsLog)).toBe(1);
     expect(readdirSync(s.workDir)).toEqual([]);
   });
+
+  test("close() between the ABI check and the probe render stops the render at once", async () => {
+    const s = setup({ scadTimeoutSeconds: 20 });
+    const lr = fakeLandrun(
+      s.stubs,
+      { kind: "ok", content: "solid ok" },
+      { abi: 9, abiLingerMs: 1500, probe: "hang" },
+    );
+    await start({ ...s.config, landrunBin: lr.bin }, false);
+    await waitForFile(lr.abiLog);
+    await new Promise((r) => setTimeout(r, 200));
+    const asked = Date.now();
+    await running.pop()?.close();
+    expect(Date.now() - asked).toBeLessThan(5000);
+    expect(readdirSync(s.workDir)).toEqual([]);
+  }, 30_000);
 
   test("health reports the time caps and the upload time", async () => {
     const s = setup({ sliceTimeoutSeconds: 31, scadTimeoutSeconds: 32, stepTimeoutSeconds: 33 });
@@ -1183,6 +1828,152 @@ describe("sandbox self-test: Landlock ABI", () => {
   });
 });
 
+describe("sandbox self-test: the kernel cause", () => {
+  const healthBody = async (base: string, query = "") =>
+    (await (await fetch(`${base}/v1/health${query}`)).json()) as {
+      sandbox: { state: string; reason: string | null; detail: string | null; kernel?: string };
+    };
+  const abiRuns = (log: string) => readFileSync(log, "utf8").trim().split("\n").length;
+  const RETRY = { initialMs: 30, maxMs: 30, busyMs: 10 };
+
+  const CAUSES = [
+    {
+      name: "ABI 5 on 6.11.0",
+      abi: 5,
+      release: "6.11.0",
+      cause: "too_old",
+      suffix: "; the kernel is Linux 6.11.0, older than 6.12",
+    },
+    {
+      name: "ABI 0 on 6.12.3",
+      abi: 0,
+      release: "6.12.3",
+      cause: "landlock_off",
+      suffix:
+        "; the kernel is Linux 6.12.3, 6.12 or newer, so Landlock is turned off in it or the container runtime blocks it; the kernel's security modules could not be read, so it is either",
+    },
+    {
+      name: "ABI 5 on 6.12.3",
+      abi: 5,
+      release: "6.12.3",
+      cause: "landlock_fix_missing",
+      suffix:
+        "; the kernel is Linux 6.12.3, 6.12 or newer, without the 2025 Landlock fix (in 6.12.24, 6.13.12, 6.14.3 and 6.15 or newer): update it",
+    },
+    {
+      name: "ABI 3 on 6.12.0",
+      abi: 3,
+      release: "6.12.0",
+      cause: "unknown",
+      suffix: "; the kernel is Linux 6.12.0, which does not offer the sandbox this server needs",
+    },
+    {
+      name: "ABI 5 on garbage",
+      abi: 5,
+      release: "garbage",
+      cause: "unknown",
+      suffix: "; the kernel is Linux garbage, which does not offer the sandbox this server needs",
+    },
+  ] as const;
+
+  test.each(CAUSES)(
+    "$name is old_kernel with cause $cause, its words in the detail and no retry",
+    async ({ abi, release, cause, suffix }) => {
+      const s = setup({
+        sandboxRetry: RETRY,
+        kernelInfo: () => ({ release, lsm: null }),
+      });
+      const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { abi });
+      const base = await start({ ...s.config, landrunBin: lr.bin });
+      const { sandbox } = await healthBody(base, "?kernel=1");
+      expect(sandbox.state).toBe("off");
+      expect(sandbox.reason).toBe("old_kernel");
+      expect(sandbox.kernel).toBe(cause);
+      expect(sandbox.detail?.endsWith(suffix)).toBe(true);
+      expect(sandbox.detail).toContain(`the kernel's Landlock ABI is ${abi}, below the 6`);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(abiRuns(lr.abiLog)).toBe(1);
+      expect((await healthBody(base)).sandbox.reason).toBe("old_kernel");
+    },
+  );
+
+  test.each([
+    ["lockdown,capability,yama", "landlock is not among the kernel's security modules"],
+    ["capability,landlock,yama", "landlock is among the kernel's security modules"],
+    [null, "the kernel's security modules could not be read, so it is either"],
+  ])("ABI 0 on 6.12.3 with security modules %j says its sub-case", async (lsm, words) => {
+    const s = setup({ kernelInfo: () => ({ release: "6.12.3", lsm }) });
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { abi: 0 });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    const { sandbox } = await healthBody(base);
+    expect(sandbox.detail).toContain(words);
+  });
+
+  test("a kernel reader that throws is old_kernel, unknown, not retried, and says the release could not be read", async () => {
+    const s = setup({
+      sandboxRetry: RETRY,
+      kernelInfo: () => {
+        throw new Error("no uname");
+      },
+    });
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { abi: 5 });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    const { sandbox } = await healthBody(base, "?kernel=1");
+    expect(sandbox.state).toBe("off");
+    expect(sandbox.reason).toBe("old_kernel");
+    expect(sandbox.kernel).toBe("unknown");
+    expect(sandbox.detail?.endsWith("; the kernel's release could not be read")).toBe(true);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(abiRuns(lr.abiLog)).toBe(1);
+  });
+
+  test("health has the cause only with ?kernel=1", async () => {
+    const s = setup({ kernelInfo: () => ({ release: "6.12.3", lsm: null }) });
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { abi: 0 });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    const plain = await healthBody(base);
+    expect(Object.hasOwn(plain.sandbox, "kernel")).toBe(false);
+    for (const query of ["?kernel=0", "?kernel=", "?kernel=true"]) {
+      expect(Object.hasOwn((await healthBody(base, query)).sandbox, "kernel"), query).toBe(false);
+    }
+    expect((await healthBody(base, "?kernel=1")).sandbox.kernel).toBe("landlock_off");
+    // the 503 body is unchanged by the cause
+    const res = await fetch(`${base}/v1/scad/stl`, { method: "POST", body: "cube(10);" });
+    expect(Object.keys((await res.json()) as object).sort()).toEqual(["detail", "error", "reason"]);
+  });
+
+  test("a check_failed has no cause, with or without ?kernel=1", async () => {
+    const s = setup({ sandboxRetry: { initialMs: 5000, maxMs: 5000, busyMs: 10 } });
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { probe: "other" });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    for (const query of ["", "?kernel=1"]) {
+      const { sandbox } = await healthBody(base, query);
+      expect(sandbox.reason).toBe("check_failed");
+      expect(Object.hasOwn(sandbox, "kernel"), query).toBe(false);
+    }
+  });
+
+  test("an on sandbox has no cause with ?kernel=1, and every health body parses", async () => {
+    const s = setup();
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    const body = await healthBody(base, "?kernel=1");
+    expect(body.sandbox.state).toBe("on");
+    expect(Object.hasOwn(body.sandbox, "kernel")).toBe(false);
+    expect(slicerContract.health.safeParse(body).success).toBe(true);
+  });
+
+  test("an old_kernel health body parses, with and without the cause", async () => {
+    const s = setup({ kernelInfo: () => ({ release: "6.12.3", lsm: "capability" }) });
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { abi: 0 });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    for (const query of ["", "?kernel=1"]) {
+      const res = await fetch(`${base}/v1/health${query}`);
+      expect(slicerContract.health.safeParse(await res.json()).success, query).toBe(true);
+    }
+  });
+});
+
 describe("OpenSCAD and STEP", () => {
   const render = (base: string, kind = "stl") =>
     fetch(`${base}/v1/scad/${kind}`, { method: "POST", body: "cube(10);" });
@@ -1207,6 +1998,14 @@ describe("OpenSCAD and STEP", () => {
     ]);
     expect(args[at + 1]).toBe(lr.bin);
     expect(args.slice(at + 2)).toContain("--best-effort");
+  });
+
+  test("CHOOM_BIN defaults to util-linux's choom in the image", () => {
+    const c = loadConfig(
+      { ORCA_VERSION: "2.5.0", OPENSCAD_VERSION: "2026.11-RC0" },
+      "/opt/node/bin/node",
+    );
+    expect(c.choomBin).toBe("/usr/bin/choom");
   });
 
   test("PRLIMIT_BIN defaults to util-linux's prlimit in the image", () => {
@@ -1647,8 +2446,8 @@ describe("one heavy job at a time", () => {
     await expectBusy(await step(base));
     await expectBusy(await scad(base, "stl"));
     await expectBusy(await scad(base, "png"));
-    // no render ran, only the start-up self-test
-    expect(readFileSync(lr.runsLog, "utf8").trim().split("\n")).toHaveLength(1);
+    // no render ran, only the start-up self-test's four cases
+    expect(readFileSync(lr.runsLog, "utf8").trim().split("\n")).toHaveLength(4);
     expect((await first).status).toBe(200);
     // and once the slice is done, a render runs again
     expect((await scad(base, "stl")).status).toBe(200);
@@ -1667,6 +2466,23 @@ describe("one heavy job at a time", () => {
     await expectBusy(await scad(base, "stl"));
     await expectBusy(await step(base));
     expect(() => readFileSync(s.fake.argsLog)).toThrow();
+    expect((await first).status).toBe(200);
+    const after = slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
+    expect(after.busy).toBe(false);
+  });
+
+  test("a slice, a STEP conversion and a second render are 409 busy while a render runs", async () => {
+    const s = setup();
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" }, { renderDelayMs: 1500 });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    const first = scad(base, "stl");
+    // the self-test's four cases, then the render, which sleeps
+    await waitFor(() => lineCount(lr.runsLog) >= 5);
+    const health = slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
+    expect(health.busy).toBe(true);
+    await expectBusy(await postSlice(base, sliceable()));
+    await expectBusy(await step(base));
+    await expectBusy(await scad(base, "stl"));
     expect((await first).status).toBe(200);
     const after = slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json());
     expect(after.busy).toBe(false);
@@ -2018,8 +2834,8 @@ describe("a failed request never takes the server down", () => {
         expect(res.status).toBe(200);
         expect(await res.text()).toBe("solid ok");
       }
-      // one self-test, which passed and was remembered, then the two renders
-      expect(readFileSync(lr.runsLog, "utf8").trim().split("\n")).toHaveLength(3);
+      // one self-test of four cases, which passed and was remembered, then the two renders
+      expect(readFileSync(lr.runsLog, "utf8").trim().split("\n")).toHaveLength(6);
       await expectServing(base);
     },
   );
@@ -2174,14 +2990,6 @@ describe("leftover job folders and /work space", () => {
 // off they run under prlimit only, and landrun never runs.
 describe("OrcaSlicer and the STEP worker in the sandbox", () => {
   const argsOf = (file: string) => readFileSync(file, "utf8").trimEnd().split("\n");
-  const pathsFor = (config: SlicerConfig, dir: string) => ({
-    dir,
-    openscadDir: config.openscadDir,
-    orcaDir: config.orcaDir,
-    profilesDir: config.profilesDir,
-    nodeDir: config.nodeDir,
-    appDir: config.appDir,
-  });
   const ORCA_LIMITS = ["--cpu=180", "--nproc=512", "--fsize=1073741824", "--core=0"];
   const STEP_LIMITS = ["--cpu=180", "--nproc=512", `--fsize=${LIMITS.stepOutputBytes}`, "--core=0"];
 
@@ -2199,7 +3007,7 @@ describe("OrcaSlicer and the STEP worker in the sandbox", () => {
     const orca = argsOf(s.fake.argsLog);
     // Orca's own folder is a subfolder of the job folder; GNU time's report
     // sits in the job folder above it, out of Orca's reach.
-    const rules = sandboxRules("orca", pathsFor(s.config, join(dir, "orca")));
+    const rules = sandboxRules("orca", sandboxPaths(s.config, join(dir, "orca")));
     expect(rules.rw).toEqual([join(dir, "orca")]);
     expect(orca.at(-1)).toBe(join(dir, "orca", "input.3mf"));
     expect(orca[orca.indexOf("--outputdir") + 1]).toBe(join(dir, "orca", "out"));
@@ -2263,7 +3071,7 @@ describe("OrcaSlicer and the STEP worker in the sandbox", () => {
       ...STEP_LIMITS,
       "--",
       lr.bin,
-      ...landrunArgs({ rules: sandboxRules("step", pathsFor(s.config, dir)), command }),
+      ...landrunArgs({ rules: sandboxRules("step", sandboxPaths(s.config, dir)), command }),
     ]);
   });
 
@@ -2307,7 +3115,7 @@ describe("OrcaSlicer and the STEP worker in the sandbox", () => {
   });
 
   // OrcaSlicer runs as bin/orca-slicer, with its launcher's environment
-  // (launcherEnv in orca.ts), not through the AppRun bash launcher, which
+  // (launcherEnv in orca-env.ts), not through the AppRun bash launcher, which
   // would need bash and the commands it calls inside the sandbox.
   test("the image's defaults: Orca's own binary and tree, this Node's folder, the app folder", () => {
     const c = loadConfig(
@@ -2413,6 +3221,17 @@ describe("sandbox folders in the configuration", () => {
     );
   });
 
+  test("ORCA_BIN that is a link inside ORCA_DIR to a file outside it is refused", () => {
+    const orca = join(tempDir("slicer-orca-"), "orca");
+    mkdirSync(join(orca, "bin"), { recursive: true });
+    const outside = join(tempDir("slicer-outside-"), "not-orca");
+    writeFileSync(outside, "#!/bin/sh\n");
+    symlinkSync(outside, join(orca, "bin", "orca-slicer"));
+    expect(() =>
+      loadConfig({ ...VERSIONS, ORCA_DIR: orca, ORCA_BIN: join(orca, "bin", "orca-slicer") }, NODE),
+    ).toThrow(/ORCA_BIN/);
+  });
+
   test("a Node installed under /usr is refused, since its folder would be /usr", () => {
     expect(() => loadConfig(VERSIONS, "/usr/bin/node")).toThrow(/Node/);
   });
@@ -2421,5 +3240,55 @@ describe("sandbox folders in the configuration", () => {
     expect(() => loadConfig({ ...VERSIONS, APP_DIR: "/secret,value" }, NODE)).toThrow(
       expect.objectContaining({ message: expect.not.stringContaining("secret") }),
     );
+  });
+});
+
+// Every sandboxed program starts as "choom -n 1000 -- prlimit ...", so the
+// kernel's OOM killer takes the program first and never the server. The
+// self-test uses the same chain as real runs: the ABI check and its four
+// renders are five runs. With no choom there is no run at all, and nothing
+// falls back to running without it.
+describe("choom puts every sandboxed program first in line for the OOM killer", () => {
+  const lines = (file: string) =>
+    readFileSync(file, "utf8")
+      .split("\n")
+      .filter((l) => l !== "");
+  const SELF_TEST_RUNS = 5;
+  const render = (base: string) =>
+    fetch(`${base}/v1/scad/stl`, { method: "POST", body: "cube(10);" });
+  const sandboxOfHealth = async (base: string) =>
+    slicerContract.health.parse(await (await fetch(`${base}/v1/health`)).json()).sandbox;
+
+  test("the self-test, a render, a slice and a STEP conversion each run behind choom -n 1000 --", async () => {
+    const s = setup();
+    const base = await start(s.config);
+    expect(await sandboxOf(base)).toBe("on");
+    expect(lines(s.choom.argsLog)).toHaveLength(SELF_TEST_RUNS);
+    expect((await render(base)).status).toBe(200);
+    expect((await postSlice(base, sliceable())).status).toBe(200);
+    const step = await fetch(`${base}/v1/step/glb`, { method: "POST", body: "ISO-10303-21;" });
+    expect(step.status).toBe(200);
+    const log = lines(s.choom.argsLog);
+    expect(log).toHaveLength(SELF_TEST_RUNS + 3);
+    for (const line of log) {
+      expect(line.startsWith(`-n 1000 -- ${s.prlimit.bin} --cpu=`)).toBe(true);
+    }
+  });
+
+  test("a choomBin that does not exist makes the self-test check_failed and a slice fail, and nothing runs unsandboxed", async () => {
+    const s = setup({ allowUnsandboxed: true, choomBin: "/nonexistent/choom" });
+    const lr = fakeLandrun(s.stubs, { kind: "ok", content: "solid ok" });
+    const base = await start({ ...s.config, landrunBin: lr.bin });
+    expect(await sandboxOfHealth(base)).toMatchObject({ state: "off", reason: "check_failed" });
+    // The sandbox is off and unsandboxed runs are allowed, so the slice
+    // reaches the spawn: it fails there, and Orca never starts.
+    const res = await postSlice(base, sliceable());
+    expect(slicerContract.sliceResult.parse(await res.json())).toMatchObject({
+      status: "failed",
+    });
+    expect(() => readFileSync(s.fake.argsLog)).toThrow();
+    expect(() => readFileSync(lr.argsLog)).toThrow();
+    expect(() => readFileSync(lr.runsLog)).toThrow();
+    expect(() => readFileSync(s.prlimit.argsLog)).toThrow();
   });
 });

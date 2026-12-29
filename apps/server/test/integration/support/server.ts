@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { CreateBucketCommand } from "@aws-sdk/client-s3";
 import type { Kysely } from "kysely";
+import pg from "pg";
 import { type Config, loadConfig } from "../../../src/config.js";
 import type { DB } from "../../../src/db/types.js";
 import { createRepos, type Repos } from "../../../src/repos/index.js";
@@ -141,6 +142,20 @@ export async function dropInInbox(
   await writeFile(part, bytes);
   await rename(part, path);
   return path;
+}
+
+/** Connections to the server's database other than the one asking. */
+export async function otherConnections(env: Pick<ServerEnv, "dbUrl">): Promise<number> {
+  const client = new pg.Client({ connectionString: env.dbUrl });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ n: number }>(
+      "select count(*)::int as n from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()",
+    );
+    return rows[0]?.n ?? -1;
+  } finally {
+    await client.end();
+  }
 }
 
 /** GET /healthz's status, or null when nothing answers. */

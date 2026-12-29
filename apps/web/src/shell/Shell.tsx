@@ -34,7 +34,7 @@ export interface ShellProps {
    * with the Settings picker (AccentContext).
    */
   initialAccent?: AccentId;
-  /** The upload dialog's opener (main.tsx); Add is disabled without it. */
+  /** The upload dialog's opener (App.tsx); Add is disabled without it. */
   onAdd?: () => void;
   children?: ReactNode;
 }
