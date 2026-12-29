@@ -11,6 +11,8 @@ bucket you control.
 It is built around Bambu Studio and OrcaSlicer project files (`.3mf`), and it also takes STL,
 STEP and OpenSCAD files.
 
+![The Platehouse library in the dark theme: eight models as cards, each with a picture, its number of plates, print time and filament weight](./assets/library.png)
+
 ## What it does
 
 - **Shows plates up front.** For every `.3mf`, Platehouse lists each plate with its thumbnail,

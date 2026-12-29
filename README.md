@@ -6,6 +6,8 @@ A self-hosted library for 3D print files. It reads every plate in a Bambu Studio
 `.3mf`, estimates print time and filament for your printers with OrcaSlicer, and keeps the files
 in your own S3-compatible storage.
 
+![The Platehouse library in the dark theme: eight models as cards, each with a picture, its number of plates, print time and filament weight](docs/assets/library.png)
+
 Documentation: <https://platehouse.jonco.dev/>. Start with [Install](https://platehouse.jonco.dev/install).
 
 ## What it does
