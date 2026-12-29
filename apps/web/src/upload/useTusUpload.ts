@@ -299,9 +299,7 @@ export interface DuplicateMatch {
 }
 
 export type UploadTarget =
-  | { kind: "new" }
-  | { kind: "model"; modelId: string }
-  | { kind: "batch"; batch: string };
+  { kind: "new" } | { kind: "model"; modelId: string } | { kind: "batch"; batch: string };
 
 export function isSupportedFile(name: string): boolean {
   const dot = name.lastIndexOf(".");

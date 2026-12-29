@@ -88,10 +88,7 @@ const CEILINGS = [
   "MAX_EXTRA_FIELDS",
 ] as const;
 type Ceiling =
-  | keyof typeof LIMITS
-  | "MAX_ZIP_ENTRIES"
-  | "MAX_ZIP_DIRECTORY_BYTES"
-  | "MAX_EXTRA_FIELDS";
+  keyof typeof LIMITS | "MAX_ZIP_ENTRIES" | "MAX_ZIP_DIRECTORY_BYTES" | "MAX_EXTRA_FIELDS";
 
 /** The project with every entry's central record carrying the given extra field bytes. */
 const withCentralExtra = (extra: Buffer, only?: number): Buffer =>

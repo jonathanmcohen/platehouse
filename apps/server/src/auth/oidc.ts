@@ -64,11 +64,7 @@ export interface LoginChecks {
  * user is not let in.
  */
 export type LoginFailure =
-  | "unavailable"
-  | "failed"
-  | "subject_too_long"
-  | "not_in_group"
-  | "email_not_verified";
+  "unavailable" | "failed" | "subject_too_long" | "not_in_group" | "email_not_verified";
 
 /**
  * The longest OIDC subject (sub) Platehouse takes, in characters: OpenID

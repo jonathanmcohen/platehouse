@@ -12,11 +12,7 @@ import { cleanText } from "./redact.js";
 export type Mode = "dry run" | "apply";
 
 export type FileStatus =
-  | "imported"
-  | "would import"
-  | "already in Platehouse"
-  | "skipped"
-  | "failed";
+  "imported" | "would import" | "already in Platehouse" | "skipped" | "failed";
 
 export interface FileRow {
   name: string;

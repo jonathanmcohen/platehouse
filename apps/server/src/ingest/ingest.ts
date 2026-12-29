@@ -126,11 +126,7 @@ export const INGEST_FAILED_MESSAGE =
   "The upload could not be saved because of a server error; nothing was saved. Try again.";
 
 export type IngestErrorCode =
-  | "unsupported_type"
-  | "storage_unavailable"
-  | "model_not_found"
-  | "duplicate"
-  | "ingest_failed";
+  "unsupported_type" | "storage_unavailable" | "model_not_found" | "duplicate" | "ingest_failed";
 
 /**
  * An upload refused or failed with a plain message for the user, and nothing was
