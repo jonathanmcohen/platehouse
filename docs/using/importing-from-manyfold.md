@@ -81,8 +81,10 @@ Other options:
   `--allow-redirect-host 192.168.1.20`. With no port it means 443. Give one host per flag, with no
   scheme or path; an IPv6 address with a port goes in brackets, as `[fd00::1]:9000`. Loopback,
   link-local and unspecified addresses (such as `127.0.0.1`, `169.254.169.254` or `0.0.0.0`), and
-  loopback names (such as `localhost` or `localhost.localdomain`), cannot be allowed. The redirect
-  is still https only, still fetched with no token, and still counts toward the 3-redirect limit.
+  loopback names (such as `localhost` or `localhost.localdomain`), cannot be allowed. Nor can another
+  port on the host you give in `--manyfold`, whether that is a name or an address: Manyfold has to
+  redirect to a different host name or address for its object store. An allowed redirect is still
+  https only, still fetched with no token, and still counts toward the 3-redirect limit.
 
 ## Running it again
 
