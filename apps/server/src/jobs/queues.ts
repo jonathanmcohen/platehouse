@@ -146,6 +146,14 @@ export const MAINTENANCE_TASKS = {
 export const ON_DEMAND_TASKS = { emptyTrash: "empty-trash" } as const;
 
 /**
+ * How long one try of an Empty trash job may run before pg-boss expires it:
+ * an hour. Models are deleted one at a time, so a very large trash can need
+ * more than pg-boss's default, 15 minutes. An expired try stops between
+ * models and its retry goes on from there (library/trash.ts).
+ */
+export const EMPTY_TRASH_EXPIRE_SECONDS = 3600;
+
+/**
  * The upgrade queue's one-time steps: the description re-conversion (#357,
  * library/reconvert.ts) and then the licence fill (#445,
  * library/licence-fill.ts), as one task that runs them in that order and is
