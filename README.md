@@ -55,8 +55,8 @@ Documentation: <https://jonathanmcohen.github.io/platehouse/>. Start with [Insta
 
 The [Install page](https://jonathanmcohen.github.io/platehouse/install) walks through each
 step. A deployment pins the version tag, as the example file does:
-`ghcr.io/jonathanmcohen/platehouse:0.1.1`, with the slicer image
-`ghcr.io/jonathanmcohen/platehouse-slicer:0.1.1` at the same version. See also
+`ghcr.io/jonathanmcohen/platehouse:0.1.2`, with the slicer image
+`ghcr.io/jonathanmcohen/platehouse-slicer:0.1.2` at the same version. See also
 [Backups and upgrades](https://jonathanmcohen.github.io/platehouse/backups-and-upgrades).
 
 ## API
