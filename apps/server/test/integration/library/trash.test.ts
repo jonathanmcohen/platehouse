@@ -982,6 +982,42 @@ describe("Empty trash (POST /app/api/trash/empty)", () => {
     expect((await result.runJob()).purged).toContain(model.id);
   });
 
+  // Issue #512: a few hundred models, deleted one at a time by one job, fit
+  // well inside the job's hour. The time is logged, since the test server
+  // answers faster than a bucket over a network: an hour allows 12 s a model.
+  test("empties a trash of 300 models in one run", async () => {
+    const COUNT = 300;
+    const trash = trashFor();
+    const seeded: string[] = [];
+    while (seeded.length < COUNT) {
+      const batch = await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const { model } = await seedStoredModel(env);
+          await trash.trashModel(model.id);
+          return model.id;
+        }),
+      );
+      seeded.push(...batch);
+    }
+
+    const result = await emptyTrash(trash);
+    expect(result.status).toBe(202);
+    expect(result.body.queued).toBeGreaterThanOrEqual(COUNT);
+
+    const started = Date.now();
+    const { purged } = await result.runJob();
+    const seconds = (Date.now() - started) / 1000;
+    console.info(`Empty trash: ${purged.length} models in ${seconds.toFixed(1)} s`);
+
+    expect(seeded.filter((id) => !purged.includes(id))).toEqual([]);
+    expect(seconds).toBeLessThan(EMPTY_TRASH_EXPIRE_SECONDS / 12);
+    const left = await env.db.selectFrom("models").select("id").where("id", "in", seeded).execute();
+    expect(left).toEqual([]);
+    for (const id of [seeded[0], seeded[COUNT - 1]]) {
+      expect(await env.store.listPrefix(prefix(id as string))).toEqual([]);
+    }
+  }, 600_000);
+
   test("two Empty trash requests with the same cutoff answer the same, and one job is queued", async () => {
     const { model } = await seedStoredModel(env);
     const trash = trashFor();
