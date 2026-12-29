@@ -9,6 +9,7 @@ All notable changes to Platehouse are recorded here. The format follows
 ### Changed
 
 - Emptying a very large trash may now run for an hour at a time, not 15 minutes, before it is stopped and tried again ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+- Some Spanish trash messages read more naturally, among them the Empty trash warning for a single model ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
 
 ## [0.1.2] - 2026-12-28
 
