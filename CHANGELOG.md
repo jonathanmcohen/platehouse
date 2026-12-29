@@ -4,6 +4,12 @@ All notable changes to Platehouse are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Emptying a very large trash may now run for an hour at a time, not 15 minutes, before it is stopped and tried again ([#512](https://github.com/jonathanmcohen/platehouse/issues/512)).
+
 ## [0.1.2] - 2026-12-28
 
 **Before you upgrade**

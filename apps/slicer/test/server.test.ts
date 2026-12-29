@@ -2519,17 +2519,37 @@ describe("one heavy job at a time", () => {
   ] as const)(
     "%s: a large body sent while busy still gets its answer, not a reset",
     async (_route, url, declared) => {
-      const s = setup({ sliceTimeoutSeconds: 3 }, { kind: "sleep" });
+      // The first slice outlasts both answers and is then dropped, so the
+      // test never waits for its time cap (#545).
+      const s = setup({ sliceTimeoutSeconds: 30 }, { kind: "sleep" });
       const base = await start(s.config);
-      const first = postSlice(base, sliceable());
+      const drop = new AbortController();
+      const first = fetch(sliceUrl(base, P1S, 1), {
+        method: "POST",
+        body: sliceable(),
+        signal: drop.signal,
+      }).then(
+        () => "answered",
+        () => "dropped",
+      );
       await waitForFile(s.fake.pids);
-      const res = await streamChunked(url(base), BIG, { chunk: 1024 * 1024 });
-      expect(res).toEqual({ status: 409, body: JSON.stringify({ error: "busy" }) });
-      const fetched = await fetch(url(base), { method: "POST", body: Buffer.alloc(BIG, 1) });
-      expect(fetched.status).toBe(declared);
-      expect(await fetched.json()).toEqual({ error: declared === 409 ? "busy" : "too_large" });
-      expect((await first).status).toBe(200);
+      const [shell] = readFileSync(s.fake.pids, "utf8").trim().split(" ").map(Number);
+      try {
+        const res = await streamChunked(url(base), BIG, { chunk: 1024 * 1024 });
+        expect(res).toEqual({ status: 409, body: JSON.stringify({ error: "busy" }) });
+        const fetched = await fetch(url(base), { method: "POST", body: Buffer.alloc(BIG, 1) });
+        expect(fetched.status).toBe(declared);
+        expect(await fetched.json()).toEqual({ error: declared === 409 ? "busy" : "too_large" });
+        // The refusals left the running slice alone.
+        expect(alive(shell as number)).toBe(true);
+      } finally {
+        drop.abort();
+      }
+      expect(await first).toBe("dropped");
+      await waitFor(() => !alive(shell as number), 5000);
     },
+    // 128 MiB through loopback is real work, so allow for a loaded machine.
+    30_000,
   );
 
   test("an oversized body is still 413 while busy, not 409", async () => {

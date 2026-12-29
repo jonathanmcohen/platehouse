@@ -11,7 +11,12 @@ import { registerOrganiseApi } from "../../../src/app-api/organise.js";
 import { uuidv7 } from "../../../src/db/ids.js";
 import type { DB } from "../../../src/db/types.js";
 import { BOSS_JOB, createBoss } from "../../../src/jobs/boss.js";
-import { ON_DEMAND_TASKS, QUEUE, queueSettings } from "../../../src/jobs/queues.js";
+import {
+  EMPTY_TRASH_EXPIRE_SECONDS,
+  ON_DEMAND_TASKS,
+  QUEUE,
+  queueSettings,
+} from "../../../src/jobs/queues.js";
 import { createCollections } from "../../../src/library/collections.js";
 import { createRename } from "../../../src/library/rename.js";
 import { createSearch } from "../../../src/library/search.js";
@@ -958,6 +963,23 @@ describe("Empty trash (POST /app/api/trash/empty)", () => {
     // The job finishes it.
     expect((await result.runJob()).purged).toContain(model.id);
     expect(await rowCounts(env.db, model.id)).toMatchObject({ models: 0 });
+  });
+
+  // Issue #512: pg-boss's default, 15 minutes, is short for a very large trash.
+  test("the job it queues may run for an hour before pg-boss expires it", async () => {
+    const { model } = await seedStoredModel(env);
+    const trash = trashFor();
+    await trash.trashModel(model.id);
+    await clearCreatedEmptyTrashJobs();
+
+    const result = await emptyTrash(trash);
+
+    const [id] = await createdEmptyTrashJobIds();
+    const job = await boss.getJobById(QUEUE.maintenance, id as string);
+    expect(EMPTY_TRASH_EXPIRE_SECONDS).toBe(3600);
+    expect(job?.expireInSeconds).toBe(EMPTY_TRASH_EXPIRE_SECONDS);
+
+    expect((await result.runJob()).purged).toContain(model.id);
   });
 
   test("two Empty trash requests with the same cutoff answer the same, and one job is queued", async () => {

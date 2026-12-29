@@ -136,7 +136,7 @@ import { type Kysely, sql } from "kysely";
 import type { PgBoss } from "pg-boss";
 import type { DB, FileKind } from "../db/types.js";
 import { BOSS_JOB, bossDb } from "../jobs/boss.js";
-import { ON_DEMAND_TASKS, QUEUE } from "../jobs/queues.js";
+import { EMPTY_TRASH_EXPIRE_SECONDS, ON_DEMAND_TASKS, QUEUE } from "../jobs/queues.js";
 import { createCollections } from "../library/collections.js";
 import { createRename } from "../library/rename.js";
 import { createSearch, InvalidCursor } from "../library/search.js";
@@ -742,7 +742,7 @@ export async function registerOrganiseApi(
               await boss.send(
                 QUEUE.maintenance,
                 { task: ON_DEMAND_TASKS.emptyTrash },
-                { db: bossDb(trx) },
+                { db: bossDb(trx), expireInSeconds: EMPTY_TRASH_EXPIRE_SECONDS },
               );
             }
           }
