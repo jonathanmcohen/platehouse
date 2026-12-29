@@ -218,6 +218,19 @@ function hashOf(token: string): string {
  */
 const INTEGRITY = /\bsha(?:1|256|384|512)-[A-Za-z0-9+/]+=*/g;
 
+/**
+ * The address of the public docs site. It holds a listed name, and is the one
+ * place that name may appear: this exact https address, with or without a
+ * path. Any other host, scheme or port that holds the name is still found.
+ */
+const DOCS_SITE = "https://platehouse.jonco.dev";
+
+/** DOCS_SITE as a whole origin, left out before a line is read. What follows it is still read. */
+const DOCS_ORIGIN = new RegExp(
+  `(?<![\\w.-])${DOCS_SITE.replaceAll(".", "\\.")}(?![\\w@:-]|\\.\\w)`,
+  "g",
+);
+
 /** Where a run of letters and digits splits into camelCase words. */
 const CAMEL = /(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/;
 
@@ -238,7 +251,7 @@ function tokens(line: string): {
   pairs: string[];
   dotted: string[];
 } {
-  const text = line.replace(INTEGRITY, " ");
+  const text = line.replace(INTEGRITY, " ").replace(DOCS_ORIGIN, " ");
   const lower = text.toLowerCase();
   const words = lower.split(/[^a-z0-9]+/).filter((t) => t !== "");
   // Every run in order, with its camelCase words (the run alone when it has
@@ -589,6 +602,36 @@ describe("no private name anywhere in the tracked tree", () => {
     const seenInAllowedFile = new Set<string>();
     expect(scanFile(m, file, text, seenInAllowedFile, false)).toEqual(treeLines(m, file, ""));
     expect(seenInAllowedFile).toEqual(new Set(Object.keys(NEUTRAL_ALLOWED)));
+  });
+
+  test("the docs site's exact address may appear, and nothing else that holds its name", () => {
+    const host = DOCS_SITE.replace("https://", "");
+    const domain = host.replace("platehouse.", "");
+    const allowed = [
+      DOCS_SITE,
+      `Documentation: <${DOCS_SITE}/>. Start with [Install](${DOCS_SITE}/install).`,
+      `See ${DOCS_SITE}.`,
+    ];
+    const named = [
+      host,
+      domain,
+      `http://${host}`,
+      `https://${domain}`,
+      `https://other.${domain}`,
+      `https://platehouse.local.${domain}`,
+      `https://sub.${host}`,
+      `${DOCS_SITE}.example.com`,
+      `${DOCS_SITE}:8443`,
+      `${DOCS_SITE}@example.com`,
+      // The rest of a line that holds the address is still read.
+      `${DOCS_SITE}/install and other.${domain}`,
+      `${DOCS_SITE}/${domain}`,
+    ];
+    expect(treeLines(TREE, "sample", [...allowed, ...named].join("\n"))).toEqual(
+      named.map((line, i) => `sample:${allowed.length + i + 1}: ${line}`),
+    );
+    // Still needed, so the exception cannot go stale.
+    expect(readFileSync(join(ROOT, "README.md"), "utf8")).toContain(DOCS_SITE);
   });
 
   test("the list is well formed", () => {
