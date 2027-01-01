@@ -279,7 +279,7 @@ kills it sooner can cut off a running job.
 Such a tool pulls the tag a container already uses again, and recreates the container when that
 tag now names a newer image. It never changes the tag:
 
-- With the version tags the example pins, such as `0.1.4`, it finds nothing new, because a
+- With the version tags the example pins, such as `0.1.5`, it finds nothing new, because a
   version tag does not move. Upgrade by hand, with the steps above.
 - Moving tags, such as the app's `latest` and the slicer's `stable`, can leave the app and the
   slicer on different versions. Each container is updated on its own, so one can be pulled before
