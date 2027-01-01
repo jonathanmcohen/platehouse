@@ -181,7 +181,9 @@ describe("readPlateMeshInWorker", () => {
     expect(answer).toBe("too_large");
     const ok = file("after.3mf", buildSliceable({ plates: 1, filaments: 1 }));
     expect((await readPlateMeshInWorker(ok, 1, SOURCE)).instances).toHaveLength(1);
-  });
+    // Two workers start here, one of them until its heap is full: on a busy CI
+    // runner that can take longer than the default 5 s.
+  }, 30_000);
 
   test("a worker that dies without answering is too_large, as PlateMeshBusy", async () => {
     const path = file("any.3mf", buildSliceable({ plates: 1, filaments: 1 }));
