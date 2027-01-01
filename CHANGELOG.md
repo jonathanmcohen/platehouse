@@ -6,6 +6,10 @@ All notable changes to Platehouse are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The server's file-serving library uses glob 15 and minimatch 11.0.31, which fix the security advisories reported for both in December 2026. The docs site is built with fixed releases of ws and js-yaml; Platehouse itself does not use them.
+
 ## [0.1.4] - 2027-01-01
 
 ### Changed
