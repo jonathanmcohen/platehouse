@@ -57,8 +57,8 @@ Documentation: <https://platehouse.jonco.dev/>. Start with [Install](https://pla
 
 The [Install page](https://platehouse.jonco.dev/install) walks through each
 step. A deployment pins the version tag, as the example file does:
-`ghcr.io/jonathanmcohen/platehouse:0.1.4`, with the slicer image
-`ghcr.io/jonathanmcohen/platehouse-slicer:0.1.4` at the same version. See also
+`ghcr.io/jonathanmcohen/platehouse:0.1.5`, with the slicer image
+`ghcr.io/jonathanmcohen/platehouse-slicer:0.1.5` at the same version. See also
 [Backups and upgrades](https://platehouse.jonco.dev/backups-and-upgrades).
 
 ## API
