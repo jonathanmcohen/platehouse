@@ -6,6 +6,13 @@ All notable changes to Platehouse are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2027-01-01
+
+### Changed
+
+- The slicer image takes Ubuntu's security fixes up to 1 January 2027.
+- The server uses glob 14.0.9, which fixes two medium security advisories.
+
 ## [0.1.3] - 2026-12-29
 
 ### Changed
